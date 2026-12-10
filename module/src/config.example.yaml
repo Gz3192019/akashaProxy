@@ -1,15 +1,16 @@
 # ============================================================================
-#  akashaProxy 空白起步配置
+#  akashaProxy 空白起步配置（仓库精简版）
 # ----------------------------------------------------------------------------
 #  唯一必填项：下面 proxy-providers 里的订阅链接占位符。
-#  发布包内另附完整 52 组模板，字段名与本文件一致，可直接替换。
+#  发布包内附带的完整 52 组模板可直接替换本文件，字段名与本模板一致。
 #
 #  【模块会读取、请勿改名/删除的字段】
 #    redir-port / tproxy-port / mixed-port  透明代理端口
 #    dns.listen                             必须 ip:port
 #    external-controller                    必须 ip:port
 #    tun.enable / tun.auto-route / tun.device
-#    ipv6 / geodata-mode / geo-auto-update / geox-url / dns.enhanced-mode
+#    ipv6 / geodata-mode / geo-auto-update / geox-url
+#    dns.enhanced-mode
 # ============================================================================
 
 # >>>>>> 在这里填你的订阅链接（本模板唯一必填项） <<<<<<
@@ -63,7 +64,7 @@ sniffer:
 
 tun:
   enable: true
-  device: mihoyo
+  device: akasha            # 接口名，可任意改
   stack: mixed
   auto-route: true
   strict-route: true
