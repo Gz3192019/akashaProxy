@@ -1,0 +1,194 @@
+[ -z "$version" ] && . /data/adb/akashaProxy/clash.config
+
+set_tproxy() {
+    if [ "$(sysctl -n net.ipv4.ip_forward)" -ne 1 ]; then
+        sysctl -w net.ipv4.ip_forward=1
+    fi
+
+    ip rule add fwmark ${mark_id} table ${table_id} pref ${table_id}
+    ip route add local default dev lo table ${table_id}
+
+    if [ "${ipv6}" = "true" ] ; then
+        if [ "$(sysctl -n net.ipv6.conf.all.forwarding)" -ne 1 ]; then
+            sysctl -w net.ipv6.conf.all.forwarding=1
+        fi
+        ip -6 rule add fwmark ${mark_id} table ${table_id} pref ${table_id}
+        ip -6 route add local default dev lo table ${table_id}
+    fi
+
+
+    # PREROUTING
+    iptables_wait -t mangle -N KERNEL_PRE
+    iptables_wait -t mangle -F KERNEL_PRE
+    iptables_wait -t nat -N DNS_KERNEL_PRE
+    iptables_wait -t nat -F DNS_KERNEL_PRE
+
+    iptables_wait -t mangle -A KERNEL_PRE -p tcp --dport 53 -j RETURN
+    iptables_wait -t mangle -A KERNEL_PRE -p udp --dport 53 -j RETURN
+
+    # hjack DNS
+    iptables_wait -t nat -A DNS_KERNEL_PRE -p udp --dport 53 -j REDIRECT --to-ports ${dns_port}
+    while iptables_wait -t nat -C PREROUTING -j DNS_KERNEL_PRE >/dev/null 2>&1; do
+        iptables_wait -t nat -D PREROUTING -j DNS_KERNEL_PRE >/dev/null 2>&1
+    done
+    iptables_wait -t nat -I PREROUTING -j DNS_KERNEL_PRE
+
+
+    # Skip traffic already handled by TProxy
+    iptables_wait -t mangle -A KERNEL_PRE -p tcp -m socket --transparent -j MARK --set-xmark ${mark_id}
+    iptables_wait -t mangle -A KERNEL_PRE -p udp -m socket --transparent -j MARK --set-xmark ${mark_id}
+    iptables_wait -t mangle -A KERNEL_PRE -m socket -j RETURN
+
+    for ip in ${reserved_ip} ; do
+        iptables_wait -t mangle -A KERNEL_PRE -d "${ip}" -j RETURN
+    done
+
+    if [ "${ipv6}" = "true" ] ; then
+        for ip in ${reserved_ip6} ; do
+            iptables_wait -t mangle -A KERNEL_PRE -d "${ip}" -j RETURN
+        done
+    fi
+
+    # 透明代理流量到核心
+    iptables_wait -t mangle -A KERNEL_PRE -p tcp -i lo -j TPROXY --on-port "${tproxy_port}" --tproxy-mark "${mark_id}"
+    iptables_wait -t mangle -A KERNEL_PRE -p udp -i lo -j TPROXY --on-port "${tproxy_port}" --tproxy-mark "${mark_id}"
+
+
+    for ap in ${ap_list} ; do
+        iptables_wait -t mangle -A KERNEL_PRE -p tcp -i "$ap" -j TPROXY --on-port "${tproxy_port}" --tproxy-mark "${mark_id}"
+        iptables_wait -t mangle -A KERNEL_PRE -p udp -i "$ap" -j TPROXY --on-port "${tproxy_port}" --tproxy-mark "${mark_id}"
+        log "info: 已对接口 $ap 开启tproxy劫持"
+    done
+
+    while iptables_wait -t mangle -C PREROUTING -j KERNEL_PRE >/dev/null 2>&1; do
+        iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE >/dev/null 2>&1
+    done
+    iptables_wait -t mangle -A PREROUTING -j KERNEL_PRE
+
+
+    # 处理OUTPUT链
+    iptables_wait -t mangle -N KERNEL_OUT
+    iptables_wait -t mangle -F KERNEL_OUT
+    iptables_wait -t nat -N DNS_OUTPUT
+    iptables_wait -t nat -F DNS_OUTPUT
+
+    iptables_wait -t mangle -A KERNEL_OUT -m owner --uid-owner ${kernel_user} --gid-owner ${kernel_group} -j RETURN
+
+
+    # skip hjack DNS
+    iptables_wait -t mangle -A KERNEL_OUT -p tcp --dport 53 -j RETURN
+    iptables_wait -t mangle -A KERNEL_OUT -p udp --dport 53 -j RETURN
+
+    # DNS 劫持规则已在 PREROUTING 段落处理，这里不再重复插入
+
+
+    for ip in ${reserved_ip} ; do
+        iptables_wait -t mangle -A KERNEL_OUT -d "${ip}" -j RETURN
+    done
+
+    if [ "${ipv6}" = "true" ] ; then
+        for ip in ${reserved_ip6} ; do
+            iptables_wait -t mangle -A KERNEL_OUT -d "${ip}" -j RETURN
+        done
+    fi
+
+
+    ${scripts_dir}/clash.tool -f # 刷新appuid_file
+
+    if [ "${kernel_enhanced_mode}" = "fake-ip" ]; then
+        mode="blacklist"
+    fi
+
+    if [ -f "${appuid_file}" ]; then
+        apps=$(cat "${appuid_file}" | sort -u)
+    else
+        log "warn: ${appuid_file} 文件不存在 无法进行app分流"
+        apps=""
+    fi
+
+    
+    if [ "${mode}" = "global" ];then
+        mode="blacklist"
+        apps=""
+    fi
+
+    if [ "${mode}" = "blacklist" ] ; then
+        #绕过app
+        for appuid in ${apps} ; do
+            if [ -n "${appuid}" ]; then
+                iptables_wait -t mangle -A KERNEL_OUT -p tcp -m owner --uid-owner ${appuid} -j RETURN
+                iptables_wait -t mangle -A KERNEL_OUT -p udp -m owner --uid-owner ${appuid} -j RETURN
+            fi
+        done
+
+        iptables_wait -t mangle -A KERNEL_OUT -p tcp -j MARK --set-xmark ${mark_id}
+        iptables_wait -t mangle -A KERNEL_OUT -p udp -j MARK --set-xmark ${mark_id}
+
+    elif [ "${mode}" = "whitelist" ] ; then
+        # 代理app
+        for appuid in ${apps} ; do
+            if [ -n "${appuid}" ]; then
+                iptables_wait -t mangle -A KERNEL_OUT -p tcp -m owner --uid-owner ${appuid} -j MARK --set-xmark ${mark_id}
+                iptables_wait -t mangle -A KERNEL_OUT -p udp -m owner --uid-owner ${appuid} -j MARK --set-xmark ${mark_id}
+            fi
+        done
+
+
+        iptables_wait -t mangle -A KERNEL_OUT -p tcp -m owner --uid-owner 0 -j MARK --set-xmark ${mark_id}
+        iptables_wait -t mangle -A KERNEL_OUT -p udp -m owner --uid-owner 0 -j MARK --set-xmark ${mark_id}
+        iptables_wait -t mangle -A KERNEL_OUT -p tcp -m owner --uid-owner 1052 -j MARK --set-xmark ${mark_id}
+        iptables_wait -t mangle -A KERNEL_OUT -p udp -m owner --uid-owner 1052 -j MARK --set-xmark ${mark_id}
+
+        iptables_wait -t mangle -A KERNEL_OUT -p tcp -j RETURN
+        iptables_wait -t mangle -A KERNEL_OUT -p udp -j RETURN
+    fi
+
+    while iptables_wait -t mangle -C OUTPUT -j KERNEL_OUT >/dev/null 2>&1; do
+        iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT >/dev/null 2>&1
+    done
+    iptables_wait -t mangle -A OUTPUT -j KERNEL_OUT
+}
+
+unset_tproxy() {
+    ip -4 rule del fwmark ${mark_id} table ${table_id} pref ${table_id}
+    ip -4 route del local default dev lo table ${table_id}
+
+    if [ "${ipv6}" = "true" ] ; then
+        ip -6 rule del fwmark ${mark_id} table ${table_id} pref ${table_id}
+        ip -6 route del local default dev lo table ${table_id}
+    fi
+
+    # 处理PREROUTING链
+    while iptables_wait -t nat -C PREROUTING -j DNS_KERNEL_PRE >/dev/null 2>&1; do
+        iptables_wait -t nat -D PREROUTING -j DNS_KERNEL_PRE >/dev/null 2>&1
+    done
+    iptables_wait -t nat -F DNS_KERNEL_PRE 2>/dev/null
+    iptables_wait -t nat -X DNS_KERNEL_PRE 2>/dev/null
+
+    iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE
+    iptables_wait -t mangle -D KERNEL_PRE -p tcp -m socket --transparent -j MARK --set-xmark ${mark_id} 2>/dev/null
+    iptables_wait -t mangle -D KERNEL_PRE -p udp -m socket --transparent -j MARK --set-xmark ${mark_id} 2>/dev/null
+    iptables_wait -t mangle -D KERNEL_PRE -m socket -j RETURN 2>/dev/null
+    iptables_wait -t mangle -F KERNEL_PRE
+    iptables_wait -t mangle -X KERNEL_PRE
+
+    # 处理OUTPUT链
+    iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT
+    iptables_wait -t mangle -F KERNEL_OUT
+    iptables_wait -t mangle -X KERNEL_OUT
+}
+
+
+while getopts ":sk" signal ; do
+    case ${signal} in
+        s)
+            set_tproxy
+            ;;
+        k)
+            unset_tproxy
+            ;;
+        ?)
+            echo ""
+            ;;
+    esac
+done
