@@ -1,0 +1,112 @@
+[ -z "$version" ] && . /data/adb/akashaProxy/clash.config
+
+set_redirect() {
+
+    # 处理PREROUTING链
+    iptables_wait -t nat -N KERNEL_PRE
+    iptables_wait -t nat -F KERNEL_PRE
+
+    iptables_wait -t nat -A KERNEL_PRE -p udp --dport 53 -j REDIRECT --to-ports "${dns_port}"
+
+    for ip in ${reserved_ip} ; do
+        iptables_wait -t nat -A KERNEL_PRE -d "${ip}" -j RETURN
+    done
+
+    if [ "${ipv6}" = "true" ] ; then
+        for ip in ${reserved_ip6} ; do
+            iptables_wait -t nat -A KERNEL_PRE -d "${ip}" -j RETURN
+        done
+    fi
+
+    iptables_wait -t nat -A KERNEL_PRE -p tcp -i lo -j REDIRECT --to-ports ${redirect_port}
+
+    for ap in ${ap_list} ; do
+        iptables_wait -t nat -A KERNEL_PRE -p tcp -i "$ap" -j REDIRECT --to-ports ${redirect_port}
+    done
+
+    while iptables_wait -t nat -C PREROUTING -j KERNEL_PRE >/dev/null 2>&1; do
+        iptables_wait -t nat -D PREROUTING -j KERNEL_PRE >/dev/null 2>&1
+    done
+    iptables_wait -t nat -A PREROUTING -j KERNEL_PRE
+
+    # 处理OUTPUT链
+
+    iptables_wait -t nat -N KERNEL_OUT
+    iptables_wait -t nat -F KERNEL_OUT
+
+    iptables_wait -t nat -A KERNEL_OUT -m owner --uid-owner ${kernel_user} --gid-owner ${kernel_group} -j RETURN
+
+
+    iptables_wait -t nat -A KERNEL_OUT -p udp --dport 53 -j REDIRECT --to-ports ${dns_port}
+
+    ${scripts_dir}/clash.tool -f # 刷新appuid_file
+
+    if [ "${kernel_enhanced_mode}" = "fake-ip" ]; then
+        mode="blacklist"
+    fi
+
+    if [ -f "${appuid_file}" ]; then
+        apps=$(cat "${appuid_file}" | sort -u)
+    else
+        log "warn: ${appuid_file} 文件不存在 无法进行app分流"
+        apps=""
+    fi
+
+    
+    if [ "${mode}" = "global" ];then
+        mode="blacklist"
+        apps=""
+    fi
+
+    if [ "${mode}" = "blacklist" ] ; then
+        #绕过app
+        for appuid in ${apps} ; do
+            if [ -n "${appuid}" ]; then
+                iptables_wait -t nat -A KERNEL_OUT -m owner --uid-owner ${appuid} -j RETURN
+            fi
+        done
+        iptables_wait -t nat -A KERNEL_OUT -p tcp -j REDIRECT --to-ports ${redirect_port}
+
+    elif [ "${mode}" = "whitelist" ] ; then
+        # 代理app
+        for appuid in ${apps} ; do
+            if [ -n "${appuid}" ]; then
+                iptables_wait -t nat -A KERNEL_OUT -p tcp -m owner --uid-owner ${appuid} -j REDIRECT --to-ports ${redirect_port}
+            fi
+        done
+
+        iptables_wait -t nat -A KERNEL_OUT -p tcp -m owner --uid-owner 0 -j REDIRECT --to-ports ${redirect_port}
+        iptables_wait -t nat -A KERNEL_OUT -p tcp -m owner --uid-owner 1052 -j REDIRECT --to-ports ${redirect_port}
+        iptables_wait -t nat -A KERNEL_OUT -p tcp -j RETURN
+    fi
+
+    while iptables_wait -t nat -C OUTPUT -j KERNEL_OUT >/dev/null 2>&1; do
+        iptables_wait -t nat -D OUTPUT -j KERNEL_OUT >/dev/null 2>&1
+    done
+    iptables_wait -t nat -A OUTPUT -j KERNEL_OUT
+}
+
+unset_redirect() {
+    iptables_wait -t nat -D PREROUTING -j KERNEL_PRE
+    iptables_wait -t nat -F KERNEL_PRE
+    iptables_wait -t nat -X KERNEL_PRE
+
+    iptables_wait -t nat -D OUTPUT -j KERNEL_OUT
+    iptables_wait -t nat -F KERNEL_OUT
+    iptables_wait -t nat -X KERNEL_OUT
+}
+
+
+while getopts ":sk" signal ; do
+    case ${signal} in
+        s)
+            set_redirect
+            ;;
+        k)
+            unset_redirect
+            ;;
+        ?)
+            echo ""
+            ;;
+    esac
+done
