@@ -3,6 +3,7 @@ name: build-and-release
 # 触发方式：
 # 1) 推 v* 标签：自动构建并发布到同名 Release
 # 2) 手动 Run workflow：默认发到 v4.3，可在输入框里改
+# 发布说明每次构建时现场生成（版本号/内核版本/sha256 都是当次的），不再引用任何静态文档。
 on:
   push:
     tags:
@@ -36,6 +37,7 @@ jobs:
           set -euo pipefail
           mkdir -p module/bin
           VER=$(curl -fsSL https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt | tr -d '\r\n')
+          echo "MIHOMO=${VER}" >> "$GITHUB_ENV"
           echo "mihomo ${VER}"
           curl -fL --retry 3 -o module/bin/mihomo-android-arm64-v8.gz \
             "https://github.com/MetaCubeX/mihomo/releases/download/${VER}/mihomo-android-arm64-v8-${VER}.gz"
@@ -130,11 +132,33 @@ jobs:
           ( cd module && zip -qr -X "../${OUT}" . -x '.*' )
           ls -l "$OUT"
           unzip -t "$OUT" | tail -1
-          sha256sum "$OUT" | tee SHA256.txt
+          SHA=$(sha256sum "$OUT" | cut -d' ' -f1)
+          echo "SHA=${SHA}" >> "$GITHUB_ENV"
+          echo "OUT=${OUT}" >> "$GITHUB_ENV"
+          sha256sum "$OUT" > SHA256.txt
           unzip -l "$OUT" | grep -q 'bin/mihomo-android-arm64-v8.gz'
           unzip -l "$OUT" | grep -q 'geodata/GeoSite.dat'
           unzip -l "$OUT" | grep -q 'webroot/index.html'
-          echo "OUT=${OUT}" >> "$GITHUB_ENV"
+
+      - name: 生成当次发布说明
+        run: |
+          set -euo pipefail
+          cat > RELEASE.md <<EOF
+          # ${VER}
+
+          akashaProxy（WebUI 重制版）自动构建产物，刷一个包即完整。
+
+          - 模块版本：\`${VER}\`
+          - 内置内核：mihomo ${MIHOMO}（arm64-v8）
+          - 附件：\`${OUT}\`
+          - sha256：\`${SHA}\`（同附件 SHA256.txt）
+          - 构建：GitHub Actions，提交 ${GITHUB_SHA}
+
+          安装不覆盖 \`config.yaml\` / \`clash.config\` / \`clash.env\` / \`packages.list\`；GeoIP/GeoSite 包内自带，已有则保留，不用手动下。
+          配置模板是完整 51 组版，订阅位置是占位符 \`https://example.com/airport\`，装完在 WebUI 里换成自己的即可。
+          装完可执行 \`sh /data/adb/akashaProxy/tools/selftest.sh check\` 体检。
+          EOF
+          cat RELEASE.md
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
@@ -150,7 +174,7 @@ jobs:
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: ${{ env.VER }}
-          body_path: docs/变更说明-v4.3.md
+          body_path: RELEASE.md
           files: |
             ${{ env.OUT }}
             SHA256.txt
