@@ -17,7 +17,7 @@ monitor_local_ipv4() {
     else
         echo "" >${run_path}/lastwifi
     fi
-
+    
     mobilestatus="$(settings get global mobile_data 2>/dev/null)"
     mobilestatus1="$(settings get global mobile_data1 2>/dev/null)"
     if [ "${mobilestatus}" = "1" ] || [ "${mobilestatus1}" = "1" ]; then
@@ -81,20 +81,21 @@ restart() {
 }
 
 keep_dns() {
-    our_dns=${static_dns}
-    if [ -n "${our_dns}" ] && [ "$(getprop net.dns1)" != "${our_dns}" ] ;then
+    [ -n "${static_dns}" ] || return 0
+
+    local_dns=$(getprop net.dns1)
+
+    if [ "${local_dns}" != "${static_dns}" ]; then
         for count in $(seq 1 $(getprop | grep dns | wc -l)); do
-            setprop net.dns${count} ${our_dns}
+            setprop net.dns${count} "${static_dns}"
         done
     fi
 
     if [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" != "1" ]; then
-        sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+        sysctl -w net.ipv4.ip_forward=1
     fi
-}
 
-extract_ver() {
-    "$1" -v 2>/dev/null | head -n 1 | sed -n 's/.*Meta \(v[0-9][0-9.]*\).*/\1/p'
+    unset local_dns
 }
 
 ensure_abi() {
@@ -174,7 +175,7 @@ check_mihomo_ver() {
     fi
 
     if [ -f ${kernel_bin} ];then
-        local_mihomo_ver=$(extract_ver "${kernel_bin}")
+        local_mihomo_ver=$("${kernel_bin}" -v 2>/dev/null | head -n 1 | sed -n 's/.*Meta \(v[0-9][0-9.]*\).*/\1/p')
     else
         local_mihomo_ver=""
     fi
@@ -268,12 +269,17 @@ find_packages_uid() {
 
 port_detection() {
     kernel_pid=$(busybox pidof ${kernel_bin})
-    match_count=0
+    if [ -z "${kernel_pid}" ]; then
+        log "err: 内核未运行, 无法检测端口."
+        exit 1
+    fi
 
-    if ! (ss -h >/dev/null 2>&1); then
-        kernel_port=$(netstat -anlp | grep -v p6 | grep ${bin_name} | awk '$6~/"'"${kernel_pid}"'"*'/{print $4}' | awk -F ':' '{print $2}' | sort -u)
-    else
-        kernel_port=$(ss -antup | grep ${bin_name} | awk '$7~/"pid=""${kernel_pid}"'"*'/{print $5}' | awk -F ':' '{print $2}' | sort -u)
+    kernel_port=""
+    if command -v ss >/dev/null 2>&1; then
+        kernel_port=$(ss -antup 2>/dev/null | grep "pid=${kernel_pid}" | awk '{print $5}' | awk -F ':' '{print $2}' | sort -u)
+    fi
+    if [ -z "${kernel_port}" ]; then
+        kernel_port=$(netstat -anlp 2>/dev/null | grep "${kernel_pid}/" | awk '{print $4}' | awk -F ':' '{print $2}' | sort -u)
     fi
 
     if [ "$(echo ${kernel_port} | grep "${tproxy_port}")" != "" ];then
@@ -295,12 +301,12 @@ port_detection() {
 
 update_pre() {
     flag=false
-    if [ "${Geo_auto_update}" != "true" ];then
+    if [ $Geo_auto_update != "true" ];then
         if [ "${auto_updateGeoIP}" = "true" ];then
-            update_file "${GeoIP_file}" "${GeoIP_url}"
+            update_file ${GeoIP_url} ${GeoIP_file}
         fi
-        if [ "${auto_updateGeoSite}" = "true" ]; then
-            update_file "${GeoSite_file}" "${GeoSite_url}"
+    if [ "${auto_updateGeoSite}" = "true" ]; then
+            update_file ${GeoSite_url} ${GeoSite_file}
         fi
     fi
     if [ "${auto_updatemihomo}" = "true" ] || [ ! -f "${kernel_bin}" ]; then
@@ -309,10 +315,11 @@ update_pre() {
         fi
     fi
     if [ "$(busybox pidof ${kernel_bin})" ] && [ "${flag}" = "true" ]; then
-        if [ "${restart_update}" = "true" ];then
+    if [ "${restart_update}" = "true" ];then
             restart
         fi
     fi
+
 }
 
 reload() {
@@ -326,9 +333,9 @@ reload() {
         return 1
     fi
 
-    if ! "${kernel_bin}" -d "${data_dir}" -f "${config_file}" -t >/dev/null 2>&1; then
+    if ! ${kernel_bin} -d ${data_dir} -f "${config_file}" -t >/dev/null 2>&1; then
         log "err: 配置文件校验未通过 已放弃重载 请检查config.yaml."
-        "${kernel_bin}" -d "${data_dir}" -f "${config_file}" -t 2>&1 | tail -3
+        ${kernel_bin} -d ${data_dir} -f "${config_file}" -t 2>&1 | tail -3
         return 1
     fi
 
@@ -355,7 +362,7 @@ reload() {
             log "info: 配置已热重载."
             ;;
         401 | 403)
-            log "err: 热重载被拒绘(${response}) 请检查config.yaml中的secret是否与实际一致."
+            log "err: 热重载被拒绝(${response}) 请检查config.yaml中的secret是否与实际一致."
             return 1
             ;;
         "" | 000)
