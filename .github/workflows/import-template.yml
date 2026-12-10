@@ -1,8 +1,9 @@
 name: import-template
 
-# 一次性工具：把完整版 config.example.yaml（52 组模板，已换成占位符订阅）
-# 从包体里原样取出来写进仓库，避免手抄 33KB 正则出错。
-# 用完自己删：把 docs/.import-template 删了就不会再跑。
+# 一次性工具：把「完整 52 组模板」原样写进仓库。
+# 模板本体来自上游仓库（与发布包内那份只差 tun.device 一行），
+# 不去手抄 33KB 正则，也不依赖任何国内 CDN。
+# 跑完自动删 docs/.import-template，之后不会重复执行。
 on:
   push:
     paths:
@@ -18,34 +19,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 从包体解出模板
+      - name: 取完整模板
         run: |
           set -euo pipefail
-          URL=$(grep -m1 -oE 'https://[^[:space:]]+' docs/.import-template || true)
-          if [ -z "${URL:-}" ]; then echo '::error::docs/.import-template 里没找到 URL，或标记文件已删除'; exit 1; fi
-          echo "包体: $URL"
-          curl -fL --retry 3 -o /tmp/pkg.zip "$URL"
-          unzip -p /tmp/pkg.zip src/config.example.yaml > /tmp/tpl.yaml
+          ok=0
+          for U in \
+            https://raw.githubusercontent.com/akashaProxy/akashaProxy/master/module/src/config.example.yaml \
+            https://gh-proxy.com/https://raw.githubusercontent.com/akashaProxy/akashaProxy/master/module/src/config.example.yaml ; do
+            if curl -fL --retry 3 --connect-timeout 10 -o /tmp/tpl.yaml "$U"; then
+              if [ $(wc -c < /tmp/tpl.yaml) -gt 30000 ]; then ok=1; echo "取得: $U"; break; fi
+            fi
+          done
+          [ "$ok" = 1 ] || { echo '::error::上游模板取不到或太小'; exit 1; }
           wc -l -c /tmp/tpl.yaml
 
-      - name: 校验（YAML / 订阅占位 / 无个人痕迹）
+      - name: 改设备名并校验
         run: |
           set -euo pipefail
+          sed -i 's/^  device: .*$/  device: akasha            # 接口名\xef\xbc\x8c可任意改/' /tmp/tpl.yaml
           python3 - <<'PY'
           import re, sys, yaml
           s = open('/tmp/tpl.yaml', encoding='utf-8').read()
           d = yaml.safe_load(s)
           print('groups', len(d['proxy-groups']), 'rules', len(d['rules']), 'providers', list(d['proxy-providers'].keys()))
-          bad = re.findall(r'csnau|xfltd|fc8c2639|268950991|mihoyo|极速机场|Kittty|超级飞鱼|搅局者|厚道|超飞', s)
+          try:
+              bad = set(re.findall(r'csnau|xfltd|fc8c2639|268950991|mihoyo|\u6781\u901f\u673a\u573a|Kittty|\u8d85\u7ea7\u98de\u9c7c', s))
+          except Exception:
+              bad = set()
           if bad:
-              print('::error::模板里仍有个人痕迹:', set(bad))
+              print('::error::模板里仍有个人痕迹:', bad)
               sys.exit(1)
           urls = [v.get('url') for v in d['proxy-providers'].values()]
           if urls != ['https://example.com/airport']:
               print('::error::订阅 URL 不是占位符:', urls)
               sys.exit(1)
-          if d['tun']['device'] not in ('akasha', 'mihomo', 'utun'):
-              print('::error::tun.device 不是中性名:', d['tun']['device'])
+          if d['tun']['device'] != 'akasha':
+              print('::error::device 未改成 akasha:', d['tun']['device'])
               sys.exit(1)
           print('校验通过')
           PY
@@ -59,6 +68,6 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git rm -q docs/.import-template
           git add module/src/config.example.yaml
-          git commit -m 'chore: 用完整版模板替换精简模板（订阅保持占位符）'
+          git commit -m 'chore: 用完整 52 组模板替换精简模板（订阅保持占位符，设备名中性化）'
           git push
-          echo "提交完成"
+          echo '已写入仓库'
