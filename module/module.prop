@@ -1,0 +1,7 @@
+id=akashaProxy
+name=akashaProxy
+version=v4.3-webui-20261209
+versionCode=2026120905
+author=akashaProxy developer & Gz319
+
+description=Mihomo 内核的终端透明代理，支持 TProxy / TUN。内置 WebUI（订阅增改、应用排除、一键自检、配置备份、内核回滚），随包带内核与 GeoIP/GeoSite，安装不覆盖现有配置。
