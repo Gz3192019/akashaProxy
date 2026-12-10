@@ -1,1 +1,11 @@
-PLACEHOLDER
+module/bin/*.gz
+module/webroot/
+module/src/bin/curl
+module/src/bin/yamlcli
+module/src/zashboard/
+geodata/
+webui/node_modules/
+webui/.next/
+webui/out/
+*.zip
+.DS_Store
