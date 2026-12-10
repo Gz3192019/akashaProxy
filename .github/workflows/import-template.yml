@@ -1,0 +1,64 @@
+name: import-template
+
+# 一次性工具：把完整版 config.example.yaml（52 组模板，已换成占位符订阅）
+# 从包体里原样取出来写进仓库，避免手抄 33KB 正则出错。
+# 用完自己删：把 docs/.import-template 删了就不会再跑。
+on:
+  push:
+    paths:
+      - 'docs/.import-template'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 从包体解出模板
+        run: |
+          set -euo pipefail
+          URL=$(grep -m1 -oE 'https://[^[:space:]]+' docs/.import-template || true)
+          if [ -z "${URL:-}" ]; then echo '::error::docs/.import-template 里没找到 URL，或标记文件已删除'; exit 1; fi
+          echo "包体: $URL"
+          curl -fL --retry 3 -o /tmp/pkg.zip "$URL"
+          unzip -p /tmp/pkg.zip src/config.example.yaml > /tmp/tpl.yaml
+          wc -l -c /tmp/tpl.yaml
+
+      - name: 校验（YAML / 订阅占位 / 无个人痕迹）
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, sys, yaml
+          s = open('/tmp/tpl.yaml', encoding='utf-8').read()
+          d = yaml.safe_load(s)
+          print('groups', len(d['proxy-groups']), 'rules', len(d['rules']), 'providers', list(d['proxy-providers'].keys()))
+          bad = re.findall(r'csnau|xfltd|fc8c2639|268950991|mihoyo|极速机场|Kittty|超级飞鱼|搅局者|厚道|超飞', s)
+          if bad:
+              print('::error::模板里仍有个人痕迹:', set(bad))
+              sys.exit(1)
+          urls = [v.get('url') for v in d['proxy-providers'].values()]
+          if urls != ['https://example.com/airport']:
+              print('::error::订阅 URL 不是占位符:', urls)
+              sys.exit(1)
+          if d['tun']['device'] not in ('akasha', 'mihomo', 'utun'):
+              print('::error::tun.device 不是中性名:', d['tun']['device'])
+              sys.exit(1)
+          print('校验通过')
+          PY
+
+      - name: 写进仓库
+        run: |
+          set -euo pipefail
+          cp /tmp/tpl.yaml module/src/config.example.yaml
+          sha256sum module/src/config.example.yaml | tee /tmp/sha.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git rm -q docs/.import-template
+          git add module/src/config.example.yaml
+          git commit -m 'chore: 用完整版模板替换精简模板（订阅保持占位符）'
+          git push
+          echo "提交完成"
