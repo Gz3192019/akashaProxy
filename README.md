@@ -66,16 +66,21 @@ npm install
 3. 内核被覆盖时旧的自动存为 `kernel/mihomo.bak`，可在 WebUI 一键回滚。
 4. 装完执行 `sh /data/adb/akashaProxy/tools/selftest.sh check` 体检。
 
-## 配置
+## 配置模板
 
-`module/src/config.example.yaml` 是**空白模板**：订阅位置只有 `https://example.com/airport` 占位符，不含任何真实机场链接或密钥。首次安装时会作为 `config.yaml` 落盘，你在 WebUI 或文本编辑器里把占位符换成自己的订阅即可。
+`module/src/config.example.yaml` 是**完整版模板**（51 个策略组、60 条规则、6 条地区筛选正则、40+ 条 RULE-SET），只做了两件事：
+
+- 订阅链接全部换成占位符 `https://example.com/airport`，不含任何真实机场地址；
+- `tun.device` 改成中性的 `akasha`，不再是原作者的设备名。
+
+首次安装时会作为 `config.yaml` 落盘，你把占位符换成自己的订阅即可开箱使用（不装订阅也能启内核，只是没节点）。已存在的 `config.yaml` 永不被覆盖。
 
 ## 说明
 
-- 仓库内的 `config.example.yaml` 已清空个人信息（无真实订阅、无 secret），可直接当模板用。
-- `webui/` 未包含 `pnpm-lock.yaml`，依赖版本以 `package.json` 为准。
+- 仓库内不含任何个人订阅、密钥、设备标识；构建时有专门的门禁拦这类串。
+- `webui/` 未包含锁文件，依赖版本以 `package.json` 为准。
 - 回归用例（`test/regress.mjs` 32 项）依赖一份真实 YAML 样本，未随仓库发布。
 
 ## 上游
 
-脚本骨架与命名来自 [akashaProxy](https://github.com/akashaProxy/akashaProxy)，本仓库在其基础上重制 WebUI 并修复脚本缺陷。
+脚本骨架、安装器与配置模板来自 [akashaProxy](https://github.com/akashaProxy/akashaProxy)，本仓库在其基础上重制 WebUI、修复脚本缺陷并做了模板中性化。
