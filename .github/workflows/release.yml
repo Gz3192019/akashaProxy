@@ -1,0 +1,157 @@
+name: build-and-release
+
+# 触发方式：
+# 1) 推 v* 标签：自动构建并发布到同名 Release
+# 2) 手动 Run workflow：默认发到 v4.3，可在输入框里改
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布到哪个 tag，想新建就写一个新名字'
+        required: true
+        default: 'v4.3'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取得源码
+        uses: actions/checkout@v4
+
+      - name: 环境准备
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip jq
+          node -v
+          go version || true
+
+      - name: 拉内核 mihomo（arm64-v8）
+        run: |
+          set -euo pipefail
+          mkdir -p module/bin
+          VER=$(curl -fsSL https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt | tr -d '\r\n')
+          echo "mihomo ${VER}"
+          curl -fL --retry 3 -o module/bin/mihomo-android-arm64-v8.gz \
+            "https://github.com/MetaCubeX/mihomo/releases/download/${VER}/mihomo-android-arm64-v8-${VER}.gz"
+          gzip -t module/bin/mihomo-android-arm64-v8.gz
+          ls -l module/bin
+
+      - name: 拉 GeoIP / GeoSite
+        run: |
+          set -euo pipefail
+          mkdir -p module/geodata
+          curl -fL --retry 3 -o module/geodata/GeoIP.dat \
+            https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
+          curl -fL --retry 3 -o module/geodata/GeoSite.dat \
+            https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+          test $(wc -c < module/geodata/GeoIP.dat) -gt 1000000
+          test $(wc -c < module/geodata/GeoSite.dat) -gt 1000000
+          ls -l module/geodata
+
+      - name: 拉 zashboard 面板
+        run: |
+          set -euo pipefail
+          rm -rf module/src/zashboard && mkdir -p module/src/zashboard
+          curl -fL --retry 3 -o /tmp/zashboard.zip \
+            https://github.com/Zephyruso/zashboard/releases/latest/download/dist-no-fonts.zip
+          unzip -q /tmp/zashboard.zip -d /tmp/zash
+          SRC=$(find /tmp/zash -maxdepth 2 -name index.html -printf '%h\n' | head -1)
+          test -n "$SRC"
+          cp -a "$SRC"/. module/src/zashboard/
+          test -f module/src/zashboard/index.html
+
+      - name: 编排 yamlcli（二进制不可用则从源码编）
+        run: |
+          set -euo pipefail
+          mkdir -p module/src/bin
+          URL=$(curl -fsSL https://api.github.com/repos/akashaProxy/yamlcli/releases/latest \
+            | jq -r '.assets[]?.browser_download_url' | grep -Ei 'arm64|aarch64' | grep -v '\.sha' | head -1 || true)
+          if [ -n "${URL:-}" ]; then
+            echo "yamlcli from release: $URL"
+            curl -fL --retry 3 -o module/src/bin/yamlcli "$URL" || rm -f module/src/bin/yamlcli
+          fi
+          if [ ! -s module/src/bin/yamlcli ]; then
+            echo 'release 里没有 arm64 二进制，回退到源码构建'
+            git clone --depth 1 https://github.com/akashaProxy/yamlcli /tmp/yamlcli
+            ( cd /tmp/yamlcli && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+              go build -trimpath -ldflags '-s -w' -o "$GITHUB_WORKSPACE/module/src/bin/yamlcli" . )
+          fi
+          chmod +x module/src/bin/yamlcli
+          ls -l module/src/bin
+
+      - name: 拉静态 curl（可选，拿不到就跳过）
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          URL=$(curl -fsSL https://api.github.com/repos/moparisthebest/static-curl/releases/latest \
+            | jq -r '.assets[]?.browser_download_url' | grep -i aarch64 | head -1)
+          test -n "$URL"
+          curl -fL --retry 3 -o module/src/bin/curl "$URL"
+          chmod +x module/src/bin/curl
+          ls -l module/src/bin/curl
+
+      - name: 构建 WebUI
+        run: |
+          set -euo pipefail
+          cd webui
+          npm install --no-audit --no-fund
+          ./node_modules/.bin/next build
+          cd ..
+          test -f webui/out/index.html
+          rm -rf module/webroot
+          cp -a webui/out module/webroot
+          test -f module/webroot/index.html
+
+      - name: 隐私与完整性门禁
+        run: |
+          set -euo pipefail
+          if grep -rniE 'csnau|xfltd|fc8c2639|268950991' module/ --exclude-dir=geodata --exclude-dir=zashboard; then
+            echo '::error::发现疑似个人订阅痕迹，已中止发布'
+            exit 1
+          fi
+          test -s module/src/bin/yamlcli
+          test -f module/customize.sh
+          test -f module/module.prop
+          test -f module/META-INF/com/google/android/update-binary
+          echo '门禁通过'
+
+      - name: 打包
+        run: |
+          set -euo pipefail
+          VER=$(grep -m1 '^version=' module/module.prop | cut -d= -f2)
+          echo "VER=${VER}" >> "$GITHUB_ENV"
+          OUT="akashaProxy-${VER}-full.zip"
+          ( cd module && zip -qr -X "../${OUT}" . -x '.*' )
+          ls -l "$OUT"
+          unzip -t "$OUT" | tail -1
+          sha256sum "$OUT" | tee SHA256.txt
+          unzip -l "$OUT" | grep -q 'bin/mihomo-android-arm64-v8.gz'
+          unzip -l "$OUT" | grep -q 'geodata/GeoSite.dat'
+          unzip -l "$OUT" | grep -q 'webroot/index.html'
+          echo "OUT=${OUT}" >> "$GITHUB_ENV"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: akashaProxy-full
+          path: |
+            ${{ env.OUT }}
+            SHA256.txt
+          retention-days: 14
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: ${{ env.VER }}
+          body_path: docs/变更说明-v4.3.md
+          files: |
+            ${{ env.OUT }}
+            SHA256.txt
+          fail_on_unmatched_files: true
