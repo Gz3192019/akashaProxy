@@ -333,13 +333,22 @@ reload() {
         return 1
     fi
 
-    if ! ${kernel_bin} -d ${data_dir} -f "${config_file}" -t >/dev/null 2>&1; then
+    # 只校验一次，失败时直接把错误尾部打出来
+    check_out=$("${kernel_bin}" -d "${data_dir}" -f "${config_file}" -t 2>&1)
+    if [ $? -ne 0 ]; then
         log "err: 配置文件校验未通过 已放弃重载 请检查config.yaml."
-        ${kernel_bin} -d ${data_dir} -f "${config_file}" -t 2>&1 | tail -3
+        echo "${check_out}" | tail -3
         return 1
     fi
 
     cp -f "${config_file}" "${temporary_config_file}"
+    # temporary_config_file 是「覆写过 tun 应用排除/包含」的运行版本；
+    # 只 cp 原始 config.yaml 会让 packages.list 的排除/包含在热重载后失效（直到重启内核），
+    # 所以这里和启动流程一样重新套用一遍 edit_tun。
+    if [ "${tun_status}" = "true" ] && [ "${auto_config}" = "true" ] && [ "${auto_tun}" = "true" ]; then
+        . "${scripts_dir:-/data/adb/akashaProxy/scripts}/tun.edit"
+        edit_tun
+    fi
     chown ${kernel_user_group} "${temporary_config_file}"
     chmod 0644 "${temporary_config_file}"
 
