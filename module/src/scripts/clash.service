@@ -19,62 +19,7 @@ update_file() {
 
 
 
-edit_tun() {
-    if [ "${auto_route}" != "true" ];then
-        yamlcli -f ${temporary_config_file} set "tun.auto-route" true
-    fi
-
-    if [ "${adguardhome}" = "true" ];then
-        log "info: 已启用adguardhome兼容模式"
-        log "info: adguardhome配置文件路径为: ${adguardhome_config_file}"
-    fi
-    
-    if [ "${mode}" != "global" ]; then
-        apps=`cat ${filter_packages_file} | sort -u`
-
-        for appuid in ${apps} ; do
-            if [ "$(echo ${appuid} | grep ":")" ] && [ "$(echo ${appuid} | grep "[0-9].*\.")" ];then
-                if [ -z "${iplist}" ];then
-                    iplist="${appuid}"
-                else
-                    iplist="${iplist},${appuid}"
-                fi
-                continue
-            fi
-
-            if [ -z "${uidlist}" ];then
-                uidlist="${appuid}"
-            else
-                uidlist="${uidlist},${appuid}"
-            fi
-
-            if [ "${mode}" = "blacklist" ]; then
-                log "info: ${appuid}已排除."
-            else
-                log "info: ${appuid}已代理."
-            fi
-        done
-        
-        if [ "${mode}" = "blacklist" ]; then
-            if [ "${uidlist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.exclude-package" "[${uidlist}]"
-            fi
-
-            if [ "${iplist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.route-exclude-address" "[${iplist}]"
-            fi
-        elif [ "${mode}" = "whitelist" ] ; then
-            if [ "${uidlist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.include-package" "[${uidlist}]"
-            fi
-
-            if [ "${iplist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.route-address" "[${iplist}]"
-            fi
-        fi
-    fi
-    log "info: 已自动覆写运行配置"
-}
+. "${scripts_dir}/tun.edit"
 
 boot_module() {
     if [ "${plugins}" != "true" ] ; then
@@ -262,9 +207,11 @@ start_service() {
         log "err: 缺少GeoSite资源文件 正在自动下载."
         update_file ${GeoSite_file} ${GeoSite_url}
     fi
-    kernel_error=$(${kernel_bin} -d ${data_dir} -f ${temporary_config_file} -t)
     if [ -f ${temporary_config_file} ]; then
-        if "${kernel_bin}" -d "${data_dir}" -t -f "${temporary_config_file}" > /dev/null 2>&1 ; then
+        # 只校验一次：每次 -t 都会完整加载 GeoIP/GeoSite，跑两遍等于白等一倍
+        kernel_error=$("${kernel_bin}" -d "${data_dir}" -t -f "${temporary_config_file}" 2>&1)
+        kernel_check_rc=$?
+        if [ "${kernel_check_rc}" = "0" ] ; then
             if [ "${tun_status}" = "true" ]; then
                 mkdir -p /dev/net
                 ln -sf /dev/tun /dev/net/tun

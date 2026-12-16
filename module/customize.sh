@@ -1,7 +1,7 @@
 SKIPUNZIP=1
 
 # ---------------------------------------------------------------
-# akashaProxy WebUI v4（含内核）定制安装脚本
+# akashaProxy（含内核）定制安装脚本
 # 与官方 customize.sh 的区别：
 #   1. 包里自带内核时，始终安装并覆盖（旧内核备份为 mihomo.bak），刷一次即升内核
 #   2. 包里不带内核时：已有则跳过，缺失则通过镜像自动下载
@@ -165,7 +165,7 @@ FAILED=0
 [ -x "${data_dir}/kernel/mihomo" ] || { ui_print "! 内核不存在"; FAILED=1; }
 "${data_dir}/kernel/mihomo" -v >/dev/null 2>&1 || { ui_print "! 内核无法运行"; FAILED=1; }
 [ -x "${data_dir}/bin/yamlcli" ] || { ui_print "! yamlcli 不可执行"; FAILED=1; }
-for f in scripts/clash.service scripts/clash.iptables tools/start.sh tools/stop.sh tools/selftest.sh; do
+for f in scripts/clash.service scripts/clash.tool scripts/clash.iptables scripts/tun.edit tools/start.sh tools/stop.sh tools/selftest.sh; do
     [ -f "${data_dir}/${f}" ] || { ui_print "! 缺少 ${f}"; FAILED=1; }
 done
 if [ "${FAILED}" = 0 ] && [ -f "${data_dir}/config.yaml" ]; then
@@ -178,15 +178,17 @@ if [ "${FAILED}" = 0 ] && [ -f "${data_dir}/config.yaml" ]; then
 fi
 [ "${FAILED}" = 0 ] || abort "! 安装校验失败，请把上方提示发我，勿继续使用"
 
+MOD_VER="$(grep '^version=' "${MODPATH}/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)"
+KERNEL_VER="$("${data_dir}/kernel/mihomo" -v 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i ~ /^v[0-9]/){print $i; exit}}')"
 ui_print "
 ************************************************
-akashaProxy WebUI v4.3（含内核 v1.19.34 + GeoIP/GeoSite）
+akashaProxy ${MOD_VER:-WebUI}（内核 ${KERNEL_VER:-未知} + GeoIP/GeoSite）
 - 内核: 已随包更新，旧版备份在 kernel/mihomo.bak
-- WebUI: 新界面已替换
+- WebUI: 已随包更新（同目录的 installer 包可单独换 WebUI）
 - 配置: config.yaml / clash.config / clash.env / packages.list 保持原样
 - 数据: GeoIP.dat / GeoSite.dat 缺则补入，已有则保留
 - 自检: sh /data/adb/akashaProxy/tools/selftest.sh check
-- 刷完请重启，或执行 tools/reboot.sh
+- 刷完请重启，或执行 sh /data/adb/akashaProxy/tools/reboot.sh
 
 回滚内核：
   cd /data/adb/akashaProxy/kernel && mv -f mihomo.bak mihomo && chmod 6755 mihomo
