@@ -2,7 +2,7 @@ name: build-and-release
 
 # 触发方式：
 # 1) 推 v* 标签：自动构建并发布到同名 Release
-# 2) 手动 Run workflow：默认发到 v4.3，可在输入框里改
+# 2) 手动 Run workflow：默认发到 v5.3，可在输入框里改
 # 发布说明每次构建时现场生成（版本号/内核版本/sha256 都是当次的），不再引用任何静态文档。
 on:
   push:
@@ -13,7 +13,7 @@ on:
       tag:
         description: '发布到哪个 tag，想新建就写一个新名字'
         required: true
-        default: 'v4.3'
+        default: 'v5.3'
 
 permissions:
   contents: write
