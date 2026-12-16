@@ -1,0 +1,64 @@
+#!/system/bin/sh
+# tun 运行配置覆写：把 packages.list 里的排除/包含应用和 IP 段写进运行时 config。
+# 由 clash.service（启动）与 clash.tool -s（热重载）共用，避免热重载后应用排除/包含丢失。
+
+edit_tun() {
+    # 每次调用都从空列表开始累加，避免同一进程内重复调用时列表越拼越长
+    iplist=""
+    uidlist=""
+
+    if [ "${auto_route}" != "true" ];then
+        yamlcli -f ${temporary_config_file} set "tun.auto-route" true
+    fi
+
+    if [ "${adguardhome}" = "true" ];then
+        log "info: 已启用adguardhome兼容模式"
+        log "info: adguardhome配置文件路径为: ${adguardhome_config_file}"
+    fi
+    
+    if [ "${mode}" != "global" ]; then
+        apps=`cat ${filter_packages_file} | sort -u`
+
+        for appuid in ${apps} ; do
+            if [ "$(echo ${appuid} | grep ":")" ] && [ "$(echo ${appuid} | grep "[0-9].*\.")" ];then
+                if [ -z "${iplist}" ];then
+                    iplist="${appuid}"
+                else
+                    iplist="${iplist},${appuid}"
+                fi
+                continue
+            fi
+
+            if [ -z "${uidlist}" ];then
+                uidlist="${appuid}"
+            else
+                uidlist="${uidlist},${appuid}"
+            fi
+
+            if [ "${mode}" = "blacklist" ]; then
+                log "info: ${appuid}已排除."
+            else
+                log "info: ${appuid}已代理."
+            fi
+        done
+        
+        if [ "${mode}" = "blacklist" ]; then
+            if [ "${uidlist}" != "" ]; then
+                yamlcli -f ${temporary_config_file} set "tun.exclude-package" "[${uidlist}]"
+            fi
+
+            if [ "${iplist}" != "" ]; then
+                yamlcli -f ${temporary_config_file} set "tun.route-exclude-address" "[${iplist}]"
+            fi
+        elif [ "${mode}" = "whitelist" ] ; then
+            if [ "${uidlist}" != "" ]; then
+                yamlcli -f ${temporary_config_file} set "tun.include-package" "[${uidlist}]"
+            fi
+
+            if [ "${iplist}" != "" ]; then
+                yamlcli -f ${temporary_config_file} set "tun.route-address" "[${iplist}]"
+            fi
+        fi
+    fi
+    log "info: 已自动覆写运行配置"
+}

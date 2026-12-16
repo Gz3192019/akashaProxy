@@ -1,6 +1,21 @@
 'use client'
 
-import { exec } from 'kernelsu'
+import { exec, toast as ksuToast } from 'kernelsu'
+
+/**
+ * 弹提示。
+ *
+ * 为什么包一层：不是每个 root 管理器的 WebView 都实现了 ksu.toast，缺失时
+ * 调用会直接抛异常，而调用点后面往往跟着 setXxxBusy(false) 这类状态复位，
+ * 一抛就会把界面永久卡在「查询中…」「回滚中…」。提示失败不该影响主流程。
+ */
+export function safeToast(message: string): void {
+  try {
+    ksuToast(message)
+  } catch {
+    /* 没有 toast 就算了，不能让提示反过来把流程打断 */
+  }
+}
 
 export interface RawResult {
   errno: number
@@ -47,4 +62,24 @@ export function shQuote(value: string): string {
 export async function runRootOk(script: string): Promise<string | null> {
   const r = await runRoot(script)
   return r.errno === 0 ? r.out.trim() : null
+}
+
+/**
+ * 等浏览器真正把上一帧画出来再继续。
+ *
+ * 为什么需要：部分 root 管理器（以及 KSU 的某些实现）的 ksu.exec 是把命令
+ * 同步跑完才回调的，JS 线程会被占住几百毫秒到几秒。如果点下按钮后立刻发
+ * exec，React 这次 setState 还没提交、遮罩也没上屏，用户看到的就是"点了
+ * 一下卡住，然后突然变了"。先让出两帧，遮罩和动画就一定能先上屏。
+ */
+export function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== 'function') {
+      setTimeout(resolve, 0)
+      return
+    }
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => setTimeout(resolve, 0))
+    })
+  })
 }
