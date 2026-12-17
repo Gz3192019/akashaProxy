@@ -1,3 +1,4 @@
+#!/system/bin/sh
 [ -z "$version" ] && . /data/adb/akashaProxy/clash.config
 
 update_file() {
@@ -5,13 +6,14 @@ update_file() {
     file_temp="${file}.temp"
     update_url="$2"
 
-    curl -L ${update_url} -o ${file_temp}
+    # -f：HTTP 4xx/5xx 不落盘；体积门槛：防止把错误页/空文件当成 GeoIP 覆盖掉原文件
+    curl -fsSL --connect-timeout 8 --max-time 180 "${update_url}" -o "${file_temp}" 2>/dev/null
 
-    if [ -f "${file_temp}" ]; then
-        mv -f ${file_temp} ${file}
+    if [ -f "${file_temp}" ] && [ "$(wc -c < "${file_temp}" 2>/dev/null | tr -d ' ')" -gt 100000 ]; then
+        mv -f "${file_temp}" "${file}"
         log "info: ${file}更新成功."
     else
-        rm -rf ${file_temp}
+        rm -f "${file_temp}"
         log "warn: ${file}更新失败"
         return 1
     fi
@@ -31,7 +33,7 @@ boot_module() {
         
         (
             cd "$(dirname "$file")"
-            source "$file"
+            . "$file"
         )
     done
 }
@@ -46,7 +48,7 @@ start_module() {
         
         (
             cd "$(dirname "$file")"
-            source "$file"
+            . "$file"
         )&
     done
 }
@@ -152,7 +154,7 @@ start_service() {
             && log "info: 自动更新GeoX与内核定时已开启."
         fi
 
-        sed -i '/^[  ]*$/d' ${logs_file}
+        [ -f "${logs_file}" ] && sed -i '/^[  ]*$/d' "${logs_file}"
         if [ "${filter_local}" = "true" ] ; then
             com="${scripts_dir}/clash.tool -m ; sleep 10 ;${scripts_dir}/clash.tool -m ; sleep 10; ${scripts_dir}/clash.tool -m ;sleep 10; ${scripts_dir}/clash.tool -m;sleep 10;${scripts_dir}/clash.tool -m ; sleep 10;${scripts_dir}/clash.tool -m"
             echo "*/1 * * * * ${com}" >> ${run_path}/root && log "info: 自动绕过本地ip段已打开."

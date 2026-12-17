@@ -8,6 +8,17 @@ P="/data/adb/akashaProxy"
 M="/data/adb/modules/akashaProxy"
 MODE="${1:-check}"
 
+# bin_name 由 clash.config 定义（没有就默认 mihomo）
+BIN_NAME="mihomo"
+[ -r "$P/clash.config" ] && BIN_NAME="$(sed -n 's/^bin_name=["'"'"']\{0,1\}\([A-Za-z0-9_.-]*\).*/\1/p' "$P/clash.config" | head -n 1)"
+[ -n "$BIN_NAME" ] || BIN_NAME="mihomo"
+
+# curl 兜底：包里的 bin/curl 是可选件，没有就用系统自带
+CURL="$P/bin/curl"
+if [ ! -x "$CURL" ]; then
+    CURL="$(command -v curl 2>/dev/null)"
+fi
+
 PASS=0
 FAIL=0
 WARN=0
@@ -26,7 +37,7 @@ for b in bin/yamlcli bin/curl; do
     if [ -x "$P/$b" ]; then ok "$b 可执行"; else bad "$b 缺失或不可执行"; fi
 done
 
-K="$P/kernel/${bin_name:-mihomo}"
+K="$P/kernel/${BIN_NAME}"
 if [ -x "$K" ]; then
     V="$("$K" -v 2>/dev/null | head -n 1)"
     if [ -n "$V" ]; then ok "内核可运行：$V"; else bad "内核无法执行 -v"; fi
@@ -76,7 +87,7 @@ fi
 
 # ---------------------------------------------------------------
 sec "4. 运行状态"
-PID="$(busybox pidof "${bin_name:-mihomo}" 2>/dev/null | awk '{print $1}')"
+PID="$(busybox pidof "${BIN_NAME}" 2>/dev/null | awk '{print $1}')"
 if [ -n "$PID" ]; then
     ok "进程在跑，PID=$PID"
     EXE="$(realpath "/proc/$PID/exe" 2>/dev/null)"
@@ -84,15 +95,19 @@ if [ -n "$PID" ]; then
         *akashaProxy*|*mihomo*) ok "进程镜像：$EXE" ;;
         *) warn "进程镜像异常：$EXE" ;;
     esac
-    PORT="$(grep -E '^external-controller' "$P/config.yaml" 2>/dev/null | head -n 1 | sed 's/.*:/:/' | tr -dc '0-9')"
+    PORT="$(grep -E '^external-controller' "$P/config.yaml" 2>/dev/null | head -n 1 | sed 's/#.*//; s/.*://' | tr -dc '0-9')"
     [ -z "$PORT" ] && PORT=9090
-    CODE="$("$P/bin/curl" -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:$PORT/version" 2>/dev/null)"
-    case "$CODE" in
-        200) ok "控制面板 $PORT 正常（免密）" ;;
-        401) ok "控制面板 $PORT 正常（需 secret，返回 401 属预期）" ;;
-        000|"") bad "控制面板 $PORT 无响应" ;;
-        *) warn "控制面板 $PORT 返回 $CODE" ;;
-    esac
+    if [ -n "$CURL" ] && [ -x "$CURL" ]; then
+        CODE="$("$CURL" -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:$PORT/version" 2>/dev/null)"
+        case "$CODE" in
+            200) ok "控制面板 $PORT 正常（免密）" ;;
+            401) ok "控制面板 $PORT 正常（需 secret，返回 401 属预期）" ;;
+            000|"") bad "控制面板 $PORT 无响应" ;;
+            *) warn "控制面板 $PORT 返回 $CODE" ;;
+        esac
+    else
+        warn "找不到 curl，跳过控制面板端口检查"
+    fi
 else
     warn "进程未运行（后续启停检查需要先启动）"
 fi
@@ -151,7 +166,7 @@ if [ "$MODE" = "cycle" ]; then
     echo "    停止中…"
     sh "$P/tools/stop.sh" >/dev/null 2>&1
     sleep 8
-    if [ -n "$(busybox pidof "${bin_name:-mihomo}" 2>/dev/null)" ]; then
+    if [ -n "$(busybox pidof "${BIN_NAME}" 2>/dev/null)" ]; then
         bad "停止 8 秒后进程仍在"
     else
         ok "进程已退出"
@@ -166,10 +181,14 @@ if [ "$MODE" = "cycle" ]; then
     echo "    启动中…"
     sh "$P/tools/start.sh" >/dev/null 2>&1
     sleep 5
-    if [ -n "$(busybox pidof "${bin_name:-mihomo}" 2>/dev/null)" ]; then
+    if [ -n "$(busybox pidof "${BIN_NAME}" 2>/dev/null)" ]; then
         ok "重新启动成功"
-        CODE2="$("$P/bin/curl" -s -o /dev/null -w '%{http_code}' --max-time 8 https://cp.cloudflare.com/generate_204 2>/dev/null)"
-        [ "$CODE2" = "204" ] && ok "出口连通（204）" || warn "出口不通（$CODE2），可能是节点问题而非脚本问题"
+        if [ -n "$CURL" ] && [ -x "$CURL" ]; then
+            CODE2="$("$CURL" -s -o /dev/null -w '%{http_code}' --max-time 8 https://cp.cloudflare.com/generate_204 2>/dev/null)"
+            [ "$CODE2" = "204" ] && ok "出口连通（204）" || warn "出口不通（$CODE2），可能是节点问题而非脚本问题"
+        else
+            warn "找不到 curl，跳过出口连通检查"
+        fi
     else
         bad "重新启动失败，看 $P/run/run.logs 尾部"
         tail -n 10 "$P/run/run.logs" 2>/dev/null | sed 's/^/        /'
