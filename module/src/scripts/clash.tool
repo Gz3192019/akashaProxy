@@ -1,3 +1,4 @@
+#!/system/bin/sh
 [ -z "$version" ] && . /data/adb/akashaProxy/clash.config
 
 monitor_local_ipv4() {
@@ -7,7 +8,7 @@ monitor_local_ipv4() {
     wifistatus=$(dumpsys connectivity | grep "WIFI" | grep "state:" | awk -F ", " '{print $2}' | awk -F "=" '{print $2}' 2>&1)
 
     if [ ! -z "${wifistatus}" ]; then
-        if test ! "${wifistatus}" = "$(cat ${run_path}/lastwifi)"; then
+        if test ! "${wifistatus}" = "$(cat ${run_path}/lastwifi 2>/dev/null)"; then
             change=true
             echo "${wifistatus}" >${run_path}/lastwifi
         elif [ "$(ip route get 1.2.3.4 2>/dev/null | awk '{print $5}')" != "wlan0" ]; then
@@ -21,7 +22,7 @@ monitor_local_ipv4() {
     mobilestatus="$(settings get global mobile_data 2>/dev/null)"
     mobilestatus1="$(settings get global mobile_data1 2>/dev/null)"
     if [ "${mobilestatus}" = "1" ] || [ "${mobilestatus1}" = "1" ]; then
-        if [ ! "${mobilestatus}" = "$(cat ${run_path}/lastmobile)" ]; then
+        if [ ! "${mobilestatus}" = "$(cat ${run_path}/lastmobile 2>/dev/null)" ]; then
             change=true
             echo "${mobilestatus}" >${run_path}/lastmobile
         fi
@@ -248,14 +249,12 @@ find_packages_uid() {
             continue
         fi
 
-        uid=$(awk '$1~/'^"${package}"$'/{print $2}' ${system_packages_file})
+        uid=$(awk -v p="${package}" '$1 == p { print $2 }' "${system_packages_file}")
         if [ -z "${uid}" ]; then
-            uids=$(dumpsys package ${package} | grep appId= | awk -F= '{print $2}')
-            if [ -z "${uids}" ]; then
+            uid="$(dumpsys package "${package}" 2>/dev/null | grep -m1 'appId=' | awk -F= '{print $2}')"
+            if [ -z "${uid}" ]; then
                 log "warn: ${package}未找到."
                 continue
-            else
-                uid="${uids}"
             fi
         fi
         if [ "${mode}" = "blacklist" ]; then
@@ -282,14 +281,15 @@ port_detection() {
         kernel_port=$(netstat -anlp 2>/dev/null | grep "${kernel_pid}/" | awk '{print $4}' | awk -F ':' '{print $2}' | sort -u)
     fi
 
-    if [ "$(echo ${kernel_port} | grep "${tproxy_port}")" != "" ];then
+    ports=" $(echo ${kernel_port} | tr '\n' ' ') "
+    if [ "${tproxy_port}" != "" ] && [ "${ports#* ${tproxy_port} }" != "${ports}" ]; then
         log "info: tproxy端口启动成功."
     else
         log "err: tproxy端口启动失败."
         exit 1
     fi
 
-    if [ "$(echo ${kernel_port} | grep "${dns_port}")" != "" ];then
+    if [ "${dns_port}" != "" ] && [ "${ports#* ${dns_port} }" != "${ports}" ]; then
         log "info: dns端口启动成功."
     else
         log "err: dns端口启动失败."
@@ -303,10 +303,10 @@ update_pre() {
     flag=false
     if [ $Geo_auto_update != "true" ];then
         if [ "${auto_updateGeoIP}" = "true" ];then
-            update_file ${GeoIP_url} ${GeoIP_file}
+            update_file "${GeoIP_file}" "${GeoIP_url}"
         fi
     if [ "${auto_updateGeoSite}" = "true" ]; then
-            update_file ${GeoSite_url} ${GeoSite_file}
+            update_file "${GeoSite_file}" "${GeoSite_url}"
         fi
     fi
     if [ "${auto_updatemihomo}" = "true" ] || [ ! -f "${kernel_bin}" ]; then
