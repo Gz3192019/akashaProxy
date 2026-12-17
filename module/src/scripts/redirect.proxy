@@ -1,9 +1,10 @@
+#!/system/bin/sh
 [ -z "$version" ] && . /data/adb/akashaProxy/clash.config
 
 set_redirect() {
 
     # 处理PREROUTING链
-    iptables_wait -t nat -N KERNEL_PRE
+    iptables_wait -t nat -N KERNEL_PRE 2>/dev/null
     iptables_wait -t nat -F KERNEL_PRE
 
     iptables_wait -t nat -A KERNEL_PRE -p udp --dport 53 -j REDIRECT --to-ports "${dns_port}"
@@ -31,7 +32,7 @@ set_redirect() {
 
     # 处理OUTPUT链
 
-    iptables_wait -t nat -N KERNEL_OUT
+    iptables_wait -t nat -N KERNEL_OUT 2>/dev/null
     iptables_wait -t nat -F KERNEL_OUT
 
     iptables_wait -t nat -A KERNEL_OUT -m owner --uid-owner ${kernel_user} --gid-owner ${kernel_group} -j RETURN

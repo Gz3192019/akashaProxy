@@ -1,26 +1,28 @@
+#!/system/bin/sh
 [ -z "$version" ] && . /data/adb/akashaProxy/clash.config
 
 set_tproxy() {
-    if [ "$(sysctl -n net.ipv4.ip_forward)" -ne 1 ]; then
-        sysctl -w net.ipv4.ip_forward=1
-    fi
+    [ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" = "1" ] || sysctl -w net.ipv4.ip_forward=1
 
-    ip rule add fwmark ${mark_id} table ${table_id} pref ${table_id}
-    ip route add local default dev lo table ${table_id}
+    # 先清旧规则/路由再添加：重复执行（重启、连续启用）不会叠出多条同规则
+    ip -4 rule del fwmark ${mark_id} table ${table_id} pref ${table_id} 2>/dev/null
+    ip -4 rule add fwmark ${mark_id} table ${table_id} pref ${table_id}
+    ip -4 route del local default dev lo table ${table_id} 2>/dev/null
+    ip -4 route add local default dev lo table ${table_id}
 
     if [ "${ipv6}" = "true" ] ; then
-        if [ "$(sysctl -n net.ipv6.conf.all.forwarding)" -ne 1 ]; then
-            sysctl -w net.ipv6.conf.all.forwarding=1
-        fi
+        [ "$(sysctl -n net.ipv6.conf.all.forwarding 2>/dev/null)" = "1" ] || sysctl -w net.ipv6.conf.all.forwarding=1
+        ip -6 rule del fwmark ${mark_id} table ${table_id} pref ${table_id} 2>/dev/null
         ip -6 rule add fwmark ${mark_id} table ${table_id} pref ${table_id}
+        ip -6 route del local default dev lo table ${table_id} 2>/dev/null
         ip -6 route add local default dev lo table ${table_id}
     fi
 
 
     # PREROUTING
-    iptables_wait -t mangle -N KERNEL_PRE
+    iptables_wait -t mangle -N KERNEL_PRE 2>/dev/null
     iptables_wait -t mangle -F KERNEL_PRE
-    iptables_wait -t nat -N DNS_KERNEL_PRE
+    iptables_wait -t nat -N DNS_KERNEL_PRE 2>/dev/null
     iptables_wait -t nat -F DNS_KERNEL_PRE
 
     iptables_wait -t mangle -A KERNEL_PRE -p tcp --dport 53 -j RETURN
@@ -67,9 +69,9 @@ set_tproxy() {
 
 
     # 处理OUTPUT链
-    iptables_wait -t mangle -N KERNEL_OUT
+    iptables_wait -t mangle -N KERNEL_OUT 2>/dev/null
     iptables_wait -t mangle -F KERNEL_OUT
-    iptables_wait -t nat -N DNS_OUTPUT
+    iptables_wait -t nat -N DNS_OUTPUT 2>/dev/null
     iptables_wait -t nat -F DNS_OUTPUT
 
     iptables_wait -t mangle -A KERNEL_OUT -m owner --uid-owner ${kernel_user} --gid-owner ${kernel_group} -j RETURN
