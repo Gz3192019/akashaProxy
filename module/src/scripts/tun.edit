@@ -8,7 +8,7 @@ edit_tun() {
     uidlist=""
 
     if [ "${auto_route}" != "true" ];then
-        yamlcli -f ${temporary_config_file} set "tun.auto-route" true
+        yamlcli -f "${temporary_config_file}" set "tun.auto-route" true
     fi
 
     if [ "${adguardhome}" = "true" ];then
@@ -17,17 +17,24 @@ edit_tun() {
     fi
     
     if [ "${mode}" != "global" ]; then
-        apps=`cat ${filter_packages_file} | sort -u`
+        apps=$(sort -u "${filter_packages_file}" 2>/dev/null)
 
         for appuid in ${apps} ; do
-            if [ "$(echo ${appuid} | grep ":")" ] && [ "$(echo ${appuid} | grep "[0-9].*\.")" ];then
-                if [ -z "${iplist}" ];then
-                    iplist="${appuid}"
-                else
-                    iplist="${iplist},${appuid}"
-                fi
-                continue
-            fi
+            # 含冒号且带点号数字的条目视为网段/IP，否则按 UID / userid>uid 处理
+            case "${appuid}" in
+                *:*)
+                    case "${appuid}" in
+                        *[0-9]*.*)
+                            if [ -z "${iplist}" ];then
+                                iplist="${appuid}"
+                            else
+                                iplist="${iplist},${appuid}"
+                            fi
+                            continue
+                            ;;
+                    esac
+                    ;;
+            esac
 
             if [ -z "${uidlist}" ];then
                 uidlist="${appuid}"
@@ -44,19 +51,19 @@ edit_tun() {
         
         if [ "${mode}" = "blacklist" ]; then
             if [ "${uidlist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.exclude-package" "[${uidlist}]"
+                yamlcli -f "${temporary_config_file}" set "tun.exclude-package" "[${uidlist}]"
             fi
 
             if [ "${iplist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.route-exclude-address" "[${iplist}]"
+                yamlcli -f "${temporary_config_file}" set "tun.route-exclude-address" "[${iplist}]"
             fi
         elif [ "${mode}" = "whitelist" ] ; then
             if [ "${uidlist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.include-package" "[${uidlist}]"
+                yamlcli -f "${temporary_config_file}" set "tun.include-package" "[${uidlist}]"
             fi
 
             if [ "${iplist}" != "" ]; then
-                yamlcli -f ${temporary_config_file} set "tun.route-address" "[${iplist}]"
+                yamlcli -f "${temporary_config_file}" set "tun.route-address" "[${iplist}]"
             fi
         fi
     fi

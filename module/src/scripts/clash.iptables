@@ -1,10 +1,11 @@
+#!/system/bin/sh
 [ -z "$version" ] && . /data/adb/akashaProxy/clash.config
 
 start_iptables() {
     if [ "${mode}" = "socks" ] && [ "${tun_status}" = "true" ];then
         log "warn: 当socks模式下不可开启Tun."
         yamlcli -f ${temporary_config_file} set "tun.enable" false
-        log "warn: 以修改运行时配置文件中的tun.enable为false."
+        log "warn: 已把运行时配置文件中的 tun.enable 置为 false."
         return 0
     fi
     
@@ -50,7 +51,7 @@ stop_iptables() {
     if [ "${mode}" = "socks" ] && [ "${tun_status}" = "true" ];then
         log "warn: 当socks模式下不可开启Tun."
         yamlcli -f ${temporary_config_file} set "tun.enable" false
-        log "warn: 以修改运行时配置文件中的tun.enable为false."
+        log "warn: 已把运行时配置文件中的 tun.enable 置为 false."
         return 0
     fi
     

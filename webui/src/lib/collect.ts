@@ -33,7 +33,17 @@ export interface Snapshot {
 /** 一次 shell 调用把系统信息、运行状态、clash.config 变量、日志全取回来 */
 const STAT_SCRIPT = `P=/data/adb/akashaProxy
 C="$P/clash.config"
-if [ -r "$C" ]; then printf '1${SEP}'; . "$C" 2>/dev/null; else printf '0${SEP}'; fi
+if [ -r "$C" ]; then printf '1${SEP}'; else printf '0${SEP}'; fi
+# 只读用得到的几个变量：source 整个 clash.config 会连带执行 clash.env 里十几次 yamlcli + zcat，
+# 每次刷新页面都要白等 1~2 秒
+getvar() { grep -m1 "^$1=" "$C" 2>/dev/null | cut -d= -f2- | tr -d '"'; }
+self_start=$(getvar self_start)
+mode=$(getvar mode)
+bin_name=$(getvar bin_name)
+[ -n "$bin_name" ] || bin_name=mihomo
+udp=$(getvar udp)
+disable_ipv6=$(getvar disable_ipv6)
+Module_version=$(grep -m1 '^version=' /data/adb/modules/akashaProxy/module.prop 2>/dev/null | cut -d= -f2-)
 printf '%s${SEP}' "$(getprop ro.product.marketname)"
 printf '%s${SEP}' "$(getprop ro.product.model)"
 printf '%s${SEP}' "$(getprop ro.mi.os.version.name)"

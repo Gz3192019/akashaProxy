@@ -1,3 +1,4 @@
+#!/system/bin/sh
 MODDIR=${0%/*}
 data_dir="/data/adb/akashaProxy"
 
@@ -5,9 +6,13 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do
     sleep 2
 done
 
-until [ -d "/sdcard/Android" ]; do
+# sdcard 挂载异常时不无限等：最多等 60 秒，继续往下走（crond/内核启动不依赖 sdcard）
+_sd=0
+until [ -d "/sdcard/Android" ] || [ "${_sd}" -ge 30 ]; do
     sleep 2
+    _sd=$((_sd + 1))
 done
+unset _sd
 
 . ${data_dir}/clash.config
 
