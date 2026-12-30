@@ -2,7 +2,7 @@
 
 Mihomo 内核的 Android 终端透明代理模块，支持 TProxy / TUN。本仓库保留上游的脚本骨架与内核管理逻辑，重写了界面，并修掉上游脚本里的一批确定性缺陷。
 
-- 模块版本：`v5.3-robust-20261231l2`（versionCode 2026122614）
+- 模块版本：`v5.3-robust-20261231l3`（versionCode 2026122615）
 - 内置内核：mihomo（arm64-v8，构建时拉取最新稳定版）
 - 作者：akashaProxy developer & Gz319
 

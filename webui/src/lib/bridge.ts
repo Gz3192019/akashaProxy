@@ -62,42 +62,54 @@ export function shQuote(v: string): string {
 }
 
 /**
- * 以 root 执行脚本（走 KSU exec 原生 root shell，不再多套一层 su -c 造成挂载命名空间偏差）：
- * 1. base64 传输杜绝中文与引号转义问题
- * 2. 内置超时 Promise.race 兜底，杜绝后台卡死导致界面永久 busy
+ * 以 root 执行脚本。
+ * 关键兼容性：ksu.exec 在不同 root 管理器（KernelSU / KernelSU Next / SukiSU）里
+ * 不保证直接运行在 uid 0，旧版 v4 WebUI 一直靠显式 `su -c` 提权才能读写 0600 的 config.yaml。
+ * 因此这里按顺序尝试：
+ *   1) `su -c`（旧版验证可用的通道）
+ *   2) `/data/adb/ksu/bin/su -c`（KernelSU / SukiSU 固定路径）
+ *   3) `sh -c ... < /dev/null`（若 ksu.exec 本身已是 root）
+ * 脚本经 base64 写入 /data/local/tmp 临时文件再执行，避免中文/引号转义问题；
+ * base64 缺失时 && 会短路让退出码非 0，不会把空执行误判成成功。
  */
 export async function runRoot(script: string, timeoutMs = 35000): Promise<RawResult> {
   if (!isRealKsu()) return { errno: -1, out: '', err: '当前不在 KernelSU/Magisk WebUI 环境' };
   try {
     const { exec } = await import('kernelsu');
-    const timeout = <T,>(v: T) => new Promise<T>((resolve) =>
-      setTimeout(() => resolve(v), timeoutMs),
-    );
-    // 首选：把脚本用单引号包成 sh -c 直接交给原生 exec（不依赖 base64、不依赖模块 run 目录存在）
-    const direct = `sh -c ${shQuote(script)} < /dev/null`;
-    const p1 = await Promise.race([
-      exec(direct),
-      timeout({ errno: 124, stdout: '', stderr: '命令执行超时，已中止等待' }),
-    ]);
-    if (p1.errno === 0 || p1.stdout) {
-      return { errno: p1.errno ?? 0, out: p1.stdout ?? '', err: p1.stderr ?? '' };
-    }
-    // 兜底：部分管理器对超长/多行命令处理异常时，改用 /data/local/tmp 临时脚本 + base64 传输
+    const runOnce = async (cmd: string): Promise<RawResult> => {
+      const timeout = new Promise<{ errno: number; stdout: string; stderr: string }>((resolve) =>
+        setTimeout(() => resolve({ errno: 124, stdout: '', stderr: '命令执行超时，已中止等待' }), timeoutMs),
+      );
+      const r = await Promise.race([exec(cmd), timeout]);
+      return {
+        errno: r.errno ?? (r.stderr ? 1 : 0),
+        out: r.stdout ?? '',
+        err: (r.stderr ?? '').trim(),
+      };
+    };
     const b64 = utf8ToBase64(script);
     const tmp = `/data/local/tmp/.aka_wui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.sh`;
-    const wrapped = `mkdir -p /data/local/tmp 2>/dev/null; T='${tmp}'; (printf '%s' '${b64}' | base64 -d > "$T") && sh "$T" < /dev/null; rc=$?; rm -f "$T"; exit $rc`;
-    const p2 = await Promise.race([
-      exec(wrapped),
-      timeout({ errno: 124, stdout: '', stderr: '命令执行超时，已中止等待' }),
-    ]);
-    if (p2.errno === 0 || p2.stdout) {
-      return { errno: p2.errno ?? 0, out: p2.stdout ?? '', err: p2.stderr ?? '' };
+    const payload = `T='${tmp}'; (printf '%s' '${b64}' | base64 -d > "$T") && sh "$T" < /dev/null; rc=$?; rm -f "$T"; exit $rc`;
+    const direct = `sh -c ${shQuote(script)} < /dev/null`;
+    const attempts = [
+      `su -c ${shQuote(payload)}`,
+      `/data/adb/ksu/bin/su -c ${shQuote(payload)}`,
+      direct,
+    ];
+    let last: RawResult = { errno: 1, out: '', err: '' };
+    for (let i = 0; i < attempts.length; i++) {
+      const r = await runOnce(attempts[i]);
+      if (r.errno === 0 || r.out) return r;
+      last = r;
+      if (i < attempts.length - 1) {
+        // 只有提权/工具通道本身不可用时才换下一条；脚本真的执行失败则直接返回，避免重复副作用
+        const channelBroken = r.errno === 127
+          || /not found|inaccessible|no such file|not permitted|not allowed|unknown user/i.test(r.err);
+        if (channelBroken) continue;
+      }
+      return r;
     }
-    return {
-      errno: p2.errno ?? (p1.errno || 1),
-      out: '',
-      err: (p2.stderr || p1.stderr || '').trim(),
-    };
+    return last;
   } catch (err) {
     return { errno: 1, out: '', err: String(err) };
   }
