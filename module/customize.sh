@@ -111,7 +111,6 @@ for g in GeoIP.dat GeoSite.dat; do
         ui_print "! 包内缺少 ${g}，首次启动将联网下载"
     fi
 done
-rm -rf "${TMPDIR}/geodata"
 
 # ------------------------------------------------
 # 配置：已存在 config.yaml 则保留；首次安装写入随包模板 config.example.yaml
@@ -189,14 +188,30 @@ if [ "${FAILED}" = 0 ] && [ -f "${data_dir}/config.yaml" ]; then
     if "${data_dir}/kernel/mihomo" -d "${data_dir}" -t -f "${data_dir}/config.yaml" >/dev/null 2>&1; then
         ui_print "- config.yaml 预检通过"
     else
-        if [ "${CFG_FIRST_INSTALL}" = "1" ]; then
-            ui_print "! 随包模板配置预检未通过（可能是订阅占位符未替换或内核不兼容），请检查 config.yaml"
+        # 预检失败时先用包内 GeoIP/GeoSite 尝试修复（旧数据损坏/格式不兼容很常见）
+        GEO_FIXED=0
+        for _g in GeoIP.dat GeoSite.dat; do
+            if [ -f "${TMPDIR}/geodata/${_g}" ]; then
+                [ -f "${data_dir}/${_g}" ] && cp -f "${data_dir}/${_g}" "${data_dir}/${_g}.bak-geo" 2>/dev/null
+                cp -f "${TMPDIR}/geodata/${_g}" "${data_dir}/${_g}"
+                chmod 0644 "${data_dir}/${_g}" 2>/dev/null
+                GEO_FIXED=1
+            fi
+        done
+        if [ "${GEO_FIXED}" = "1" ] && "${data_dir}/kernel/mihomo" -d "${data_dir}" -t -f "${data_dir}/config.yaml" >/dev/null 2>&1; then
+            ui_print "! 原 GeoIP/GeoSite 校验失败，已用包内数据替换修复（旧文件备份为 *.bak-geo），config.yaml 预检通过"
         else
-            ui_print "! config.yaml 预检未通过（可能订阅节点暂时不可用），已保留原文件"
+            if [ "${CFG_FIRST_INSTALL}" = "1" ]; then
+                ui_print "! 随包模板配置预检未通过（可能是订阅占位符未替换或内核不兼容），请检查 config.yaml"
+            else
+                ui_print "! config.yaml 预检未通过（可能订阅节点暂时不可用），已保留原文件"
+            fi
         fi
     fi
 fi
 [ "${FAILED}" = 0 ] || abort "! 安装校验失败，请把上方提示发我，勿继续使用"
+
+rm -rf "${TMPDIR}/geodata"
 
 MOD_VER="$(grep '^version=' "${MODPATH}/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)"
 KERNEL_VER="$("${data_dir}/kernel/mihomo" -v 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i ~ /^v[0-9]/){print $i; exit}}')"

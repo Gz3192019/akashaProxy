@@ -2,7 +2,7 @@
 
 Mihomo 内核的 Android 终端透明代理模块，支持 TProxy / TUN。本仓库保留上游的脚本骨架与内核管理逻辑，重写了界面，并修掉上游脚本里的一批确定性缺陷。
 
-- 模块版本：`v5.3-robust-20261229k`（versionCode 2026122612）
+- 模块版本：`v5.3-robust-20261231l`（versionCode 2026122613）
 - 内置内核：mihomo（arm64-v8，构建时拉取最新稳定版）
 - 作者：akashaProxy developer & Gz319
 
@@ -12,7 +12,7 @@ Mihomo 内核的 Android 终端透明代理模块，支持 TProxy / TUN。本仓
 - **TUN 异常退出守护**：新增 `scripts/tun.guard`，代理运行期间巡检内核；异常退出时保存崩溃日志到 `run/kernel.crash.last.log`，清理残留的 9000~9010 ip rule 恢复直连，并自动尝试重启一次，避免异常退出后“部分应用断网、控制器失联”。
 - **残留路由清理**：`clash.env` 新增 `cleanup_stale_tun_rules()`，启动前与停止后清理残留 TUN 路由规则。
 - **脚本修复**：`-t` 预检恒真、停止不等待、升级不校验不备份、`& >` 重定向失效、`${ABI}` 未定义、`uid=uids` 缺 `$`、卸载删错链名、DNS 规则重复插入、三种 proxy 脚本跳转重复、`tun.proxy` 的 `==` 误用、`clash.tool` getopts 吞退出码等。
-- **安装健壮化**：装完校验内核可执行、yamlcli 可执行、关键脚本齐全；内核坏包自动还原 `mihomo.bak`；已有配置不覆盖。
+- **安装健壮化**：装完校验内核可执行、yamlcli 可执行、关键脚本齐全；内核坏包自动还原 `mihomo.bak`；已有配置不覆盖；预检失败时自动用包内 GeoIP/GeoSite 修复损坏的 geodata（旧文件备份 `*.bak-geo`）。
 - **自检**：`tools/selftest.sh` 支持 `check`（只读）与 `cycle`（启停循环）。
 - **离线首启**：安装包自带 GeoIP.dat / GeoSite.dat，缺则补入，已有则保留。
 
