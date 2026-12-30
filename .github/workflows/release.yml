@@ -103,17 +103,23 @@ jobs:
           set -euo pipefail
           cd webui
           npm install --no-audit --no-fund
-          ./node_modules/.bin/next build
+          ./node_modules/.bin/next build --webpack
           cd ..
           test -f webui/out/index.html
           rm -rf module/webroot
           cp -a webui/out module/webroot
           test -f module/webroot/index.html
 
+      - name: 准备模板配置（公开包不含任何个人订阅）
+        run: |
+          set -euo pipefail
+          cp module/src/config.example.yaml module/src/config.yaml
+          grep -q 'https://example.com/airport' module/src/config.yaml
+
       - name: 隐私与完整性门禁
         run: |
           set -euo pipefail
-          if grep -rniE 'csnau|xfltd|fc8c2639|268950991' module/ --exclude-dir=geodata --exclude-dir=zashboard; then
+          if grep -rniE 'csnau|xfltd|fc8c2639|268950991|ali-oss\.cn:44443' module/ --exclude-dir=geodata --exclude-dir=zashboard; then
             echo '::error::发现疑似个人订阅痕迹，已中止发布'
             exit 1
           fi
@@ -121,6 +127,8 @@ jobs:
           test -f module/customize.sh
           test -f module/module.prop
           test -f module/META-INF/com/google/android/update-binary
+          test -f module/src/scripts/tun.guard
+          test -f module/src/config.example.yaml
           echo '门禁通过'
 
       - name: 打包
@@ -139,6 +147,8 @@ jobs:
           unzip -l "$OUT" | grep -q 'bin/mihomo-android-arm64-v8.gz'
           unzip -l "$OUT" | grep -q 'geodata/GeoSite.dat'
           unzip -l "$OUT" | grep -q 'webroot/index.html'
+          unzip -l "$OUT" | grep -q 'src/scripts/tun.guard'
+          unzip -l "$OUT" | grep -q 'src/config.yaml'
 
       - name: 生成当次发布说明
         run: |
@@ -154,8 +164,9 @@ jobs:
           - sha256：\`${SHA}\`（同附件 SHA256.txt）
           - 构建：GitHub Actions，提交 ${GITHUB_SHA}
 
-          安装不覆盖 \`config.yaml\` / \`clash.config\` / \`clash.env\` / \`packages.list\`；GeoIP/GeoSite 包内自带，已有则保留，不用手动下。
-          配置模板是完整 51 组版，订阅位置是占位符 \`https://example.com/airport\`，装完在 WebUI 里换成自己的即可。
+          安装不覆盖已有 \`config.yaml\` / \`clash.config\` / \`packages.list\`；GeoIP/GeoSite 包内自带，已有则保留，不用手动下。
+          首次安装使用空白模板配置，订阅位置是占位符 \`https://example.com/airport\`，不含任何个人订阅，装完在 WebUI 里换成自己的即可。
+          本次更新：全新 HyperOS 风格 WebUI；脚本全量修复；新增 TUN 守护：内核异常退出自动清理残留路由并尝试重启，避免异常退出后断网。
           装完可执行 \`sh /data/adb/akashaProxy/tools/selftest.sh check\` 体检。
           EOF
           cat RELEASE.md
