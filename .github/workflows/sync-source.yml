@@ -1,0 +1,48 @@
+name: sync-source
+
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-source.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取得仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 下载并校验脱敏源码归档
+        run: |
+          set -euo pipefail
+          URL='https://aka.doubaocdn.com/s/m7PJI3KLcm'
+          curl -fL --retry 3 --max-time 120 -o /tmp/src.tar.gz "$URL"
+          echo "199efa5df74f523ae67a1353f18a9500733d8977d56d9beab3700ac6202eca05  /tmp/src.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/src
+          tar -xzf /tmp/src.tar.gz -C /tmp/src
+          test -f /tmp/src/README.md
+          test -f /tmp/src/.github/workflows/release.yml
+          test -f /tmp/src/webui/src/tabs/OverviewTab.tsx
+          test -f /tmp/src/module/src/scripts/tun.guard
+          test -f /tmp/src/module/src/config.example.yaml
+          if grep -rniE 'csnau|xfltd|268950991|fc8c2639' /tmp/src/module /tmp/src/webui/src; then
+            echo 'privacy gate failed'
+            exit 1
+          fi
+          echo 'source archive verified'
+
+      - name: 替换仓库内容并推送
+        run: |
+          set -euo pipefail
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a /tmp/src/. .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "akashaProxy v5.3-robust-20261229k：全新 WebUI + 脚本修复 + TUN 异常退出守护"
+          git push origin HEAD:main
