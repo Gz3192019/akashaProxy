@@ -25,8 +25,8 @@ jobs:
           echo "199efa5df74f523ae67a1353f18a9500733d8977d56d9beab3700ac6202eca05  /tmp/src.tar.gz" | sha256sum -c -
           mkdir -p /tmp/src
           tar -xzf /tmp/src.tar.gz -C /tmp/src
+          rm -rf /tmp/src/.github
           test -f /tmp/src/README.md
-          test -f /tmp/src/.github/workflows/release.yml
           test -f /tmp/src/webui/src/tabs/OverviewTab.tsx
           test -f /tmp/src/module/src/scripts/tun.guard
           test -f /tmp/src/module/src/config.example.yaml
@@ -36,11 +36,11 @@ jobs:
           fi
           echo 'source archive verified'
 
-      - name: 替换仓库内容并推送
+      - name: 替换仓库内容并推送（保留 .github）
         run: |
           set -euo pipefail
-          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a /tmp/src/. .
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
+          ( cd /tmp/src && tar -cf - . ) | tar -xf - -C .
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
