@@ -46,8 +46,8 @@ export function enableNativeEdgeToEdge(enable = true): void {
 
 export function isRealKsu(): boolean {
   if (typeof window === 'undefined') return false;
-  const w = window as unknown as { ksu?: { exec?: unknown } };
-  return typeof w.ksu?.exec === 'function';
+  const w = window as unknown as { ksu?: { exec?: unknown; spawn?: unknown } };
+  return typeof w.ksu?.exec === 'function' || typeof w.ksu?.spawn === 'function';
 }
 
 export function utf8ToBase64(text: string): string {
@@ -70,18 +70,34 @@ export async function runRoot(script: string, timeoutMs = 35000): Promise<RawRes
   if (!isRealKsu()) return { errno: -1, out: '', err: '当前不在 KernelSU/Magisk WebUI 环境' };
   try {
     const { exec } = await import('kernelsu');
-    const b64 = utf8ToBase64(script);
-    // 写入独立临时脚本文件执行 + < /dev/null 隔离 stdin：
-    // 1) 避免子进程从管道 stdin 抢读后续脚本字节；2) base64 解码失败立即返回非 0；3) 如实传递脚本 exit 退出码
-    const tmp = `${DATA_DIR}/run/.wui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.sh`;
-    const wrapped = `T='${tmp}'; (printf '%s' '${b64}' | base64 -d > "$T") && sh "$T" < /dev/null; rc=$?; rm -f "$T"; exit $rc`;
-    const p = await Promise.race([
-      exec(wrapped),
-      new Promise<{ errno: number; stdout: string; stderr: string }>((resolve) =>
-        setTimeout(() => resolve({ errno: 124, stdout: '', stderr: '命令执行超时，已中止等待' }), timeoutMs),
-      ),
+    const timeout = <T,>(v: T) => new Promise<T>((resolve) =>
+      setTimeout(() => resolve(v), timeoutMs),
+    );
+    // 首选：把脚本用单引号包成 sh -c 直接交给原生 exec（不依赖 base64、不依赖模块 run 目录存在）
+    const direct = `sh -c ${shQuote(script)} < /dev/null`;
+    const p1 = await Promise.race([
+      exec(direct),
+      timeout({ errno: 124, stdout: '', stderr: '命令执行超时，已中止等待' }),
     ]);
-    return { errno: p.errno ?? (p.stderr ? 1 : 0), out: p.stdout ?? '', err: p.stderr ?? '' };
+    if (p1.errno === 0 || p1.stdout) {
+      return { errno: p1.errno ?? 0, out: p1.stdout ?? '', err: p1.stderr ?? '' };
+    }
+    // 兜底：部分管理器对超长/多行命令处理异常时，改用 /data/local/tmp 临时脚本 + base64 传输
+    const b64 = utf8ToBase64(script);
+    const tmp = `/data/local/tmp/.aka_wui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.sh`;
+    const wrapped = `mkdir -p /data/local/tmp 2>/dev/null; T='${tmp}'; (printf '%s' '${b64}' | base64 -d > "$T") && sh "$T" < /dev/null; rc=$?; rm -f "$T"; exit $rc`;
+    const p2 = await Promise.race([
+      exec(wrapped),
+      timeout({ errno: 124, stdout: '', stderr: '命令执行超时，已中止等待' }),
+    ]);
+    if (p2.errno === 0 || p2.stdout) {
+      return { errno: p2.errno ?? 0, out: p2.stdout ?? '', err: p2.stderr ?? '' };
+    }
+    return {
+      errno: p2.errno ?? (p1.errno || 1),
+      out: '',
+      err: (p2.stderr || p1.stderr || '').trim(),
+    };
   } catch (err) {
     return { errno: 1, out: '', err: String(err) };
   }

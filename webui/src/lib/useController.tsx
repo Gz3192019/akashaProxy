@@ -453,7 +453,12 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const getCurrentConfigText = useCallback(async (): Promise<string> => {
     if (isDemo) return snap?.configText || '';
     const r = await runRoot(`cat ${DATA_DIR}/config.yaml`, 12000);
-    if (r.errno !== 0 || !r.out) throw new Error('无法读取最新 config.yaml');
+    if (r.errno !== 0 || !r.out) {
+      const detail = r.errno === -1
+        ? '当前 WebUI 没有 root 命令通道，请从 KernelSU/Next/SukiSU 模块页打开'
+        : (r.err ? `root 命令失败：${r.err.replace(/\s+/g, ' ').trim().slice(0, 100)}` : 'config.yaml 不存在或为空，请先重刷模块');
+      throw new Error(`无法读取最新 config.yaml（${detail}）`);
+    }
     return r.out;
   }, [isDemo, snap]);
 
