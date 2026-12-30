@@ -81,7 +81,7 @@ set_tproxy() {
     iptables_wait -t mangle -A KERNEL_OUT -p tcp --dport 53 -j RETURN
     iptables_wait -t mangle -A KERNEL_OUT -p udp --dport 53 -j RETURN
 
-    # DNS 劫持规则已在 PREROUTING 段落处理，这里不再重复插入
+    # 注意：PREROUTING 只管转发流量；本机 OUTPUT 的 DNS 劫持由下方 DNS_OUTPUT 链负责
 
 
     for ip in ${reserved_ip} ; do
@@ -97,9 +97,8 @@ set_tproxy() {
 
     ${scripts_dir}/clash.tool -f # 刷新appuid_file
 
-    if [ "${kernel_enhanced_mode}" = "fake-ip" ]; then
-        mode="blacklist"
-    fi
+    # 修复：原逻辑 fake-ip 强改 mode="blacklist"，会把白名单的 iptables 规则反转成「绕过名单内应用」！
+    # 黑白名单完全由 clash.config 的 mode 决定，不再因 DNS 模式篡改。
 
     if [ -f "${appuid_file}" ]; then
         apps=$(cat "${appuid_file}" | sort -u)
@@ -109,6 +108,24 @@ set_tproxy() {
     fi
 
     
+    # 本机 OUTPUT 的 DNS 劫持（PREROUTING 只管转发流量，管不到本机发出的包）：
+    # 将本机 UDP/TCP 53 明文 DNS 在 nat OUTPUT 重定向到 mihomo 的 dns.listen 端口；
+    # 排除内核自身防回环；黑名单模式下同时排除被绕过的应用 UID，保持「绕过」语义一致。
+    iptables_wait -t nat -A DNS_OUTPUT -d 127.0.0.0/8 -j RETURN
+    iptables_wait -t nat -A DNS_OUTPUT -m owner --uid-owner ${kernel_user} -j RETURN
+    if [ "${mode}" = "blacklist" ] || [ "${mode}" = "global" ]; then
+        for appuid in ${apps}; do
+            case "${appuid}" in ""|*[!0-9]*) continue ;; esac
+            iptables_wait -t nat -A DNS_OUTPUT -m owner --uid-owner ${appuid} -j RETURN
+        done
+    fi
+    iptables_wait -t nat -A DNS_OUTPUT -p udp --dport 53 -j REDIRECT --to-ports ${dns_port}
+    iptables_wait -t nat -A DNS_OUTPUT -p tcp --dport 53 -j REDIRECT --to-ports ${dns_port}
+    while iptables_wait -t nat -C OUTPUT -j DNS_OUTPUT >/dev/null 2>&1; do
+        iptables_wait -t nat -D OUTPUT -j DNS_OUTPUT >/dev/null 2>&1
+    done
+    iptables_wait -t nat -I OUTPUT 1 -j DNS_OUTPUT
+
     if [ "${mode}" = "global" ];then
         mode="blacklist"
         apps=""
@@ -152,8 +169,8 @@ set_tproxy() {
 }
 
 unset_tproxy() {
-    ip -4 rule del fwmark ${mark_id} table ${table_id} pref ${table_id}
-    ip -4 route del local default dev lo table ${table_id}
+    while ip -4 rule del fwmark ${mark_id} table ${table_id} pref ${table_id} 2>/dev/null; do :; done
+    ip -4 route del local default dev lo table ${table_id} 2>/dev/null
 
     if [ "${ipv6}" = "true" ] ; then
         ip -6 rule del fwmark ${mark_id} table ${table_id} pref ${table_id}
@@ -167,15 +184,18 @@ unset_tproxy() {
     iptables_wait -t nat -F DNS_KERNEL_PRE 2>/dev/null
     iptables_wait -t nat -X DNS_KERNEL_PRE 2>/dev/null
 
-    iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE
+    while iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE 2>/dev/null; do :; done
     iptables_wait -t mangle -D KERNEL_PRE -p tcp -m socket --transparent -j MARK --set-xmark ${mark_id} 2>/dev/null
     iptables_wait -t mangle -D KERNEL_PRE -p udp -m socket --transparent -j MARK --set-xmark ${mark_id} 2>/dev/null
     iptables_wait -t mangle -D KERNEL_PRE -m socket -j RETURN 2>/dev/null
     iptables_wait -t mangle -F KERNEL_PRE
     iptables_wait -t mangle -X KERNEL_PRE
 
-    # 处理OUTPUT链
-    iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT
+    # 处理OUTPUT链（清理 nat 表 DNS_OUTPUT 挂载与链本体）
+    while iptables_wait -t nat -D OUTPUT -j DNS_OUTPUT 2>/dev/null; do :; done
+    iptables_wait -t nat -F DNS_OUTPUT 2>/dev/null
+    iptables_wait -t nat -X DNS_OUTPUT 2>/dev/null
+    while iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT 2>/dev/null; do :; done
     iptables_wait -t mangle -F KERNEL_OUT
     iptables_wait -t mangle -X KERNEL_OUT
 }

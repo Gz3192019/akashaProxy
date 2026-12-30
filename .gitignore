@@ -1,11 +1,15 @@
 module/bin/*.gz
+module/geodata/
 module/webroot/
 module/src/bin/curl
 module/src/bin/yamlcli
 module/src/zashboard/
+module/src/config.yaml
 geodata/
 webui/node_modules/
 webui/.next/
 webui/out/
+webui/next-env.d.ts
+*.tsbuildinfo
 *.zip
 .DS_Store

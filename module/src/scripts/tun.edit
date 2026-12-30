@@ -1,11 +1,33 @@
 #!/system/bin/sh
-# tun 运行配置覆写：把 packages.list 里的排除/包含应用和 IP 段写进运行时 config。
-# 由 clash.service（启动）与 clash.tool -s（热重载）共用，避免热重载后应用排除/包含丢失。
+# tun 运行配置覆写（修复版）：
+#  1. 与 config.yaml 原有 tun.exclude-package / route-exclude-address 做并集合并，不再覆盖丢失原列表
+#  2. 黑名单/白名单切换时清空对端模式残留键，避免 include-package 与 exclude-package 同时存在冲突
+#  3. 严格区分网段（IPv4 点分/含掩码 / IPv6）与包名，纯数字不误写进 exclude-package
+#  4. 本函数只修改 temporary_config_file；调用方必须在调用之后对运行时文件做 mihomo -t 再启动/重载
+
+_parse_list_tokens() {
+    printf '%s\n' "$1" | tr ',[]' '   ' | sed 's/^[[:space:]]*-[[:space:]]*//' | tr ' \t' '\n\n' | \
+      sed "s/^['\"]//; s/['\"]$//" | grep -E '^[A-Za-z0-9_.:/-]+$' || true
+}
+
+_merge_unique() {
+    _old="$1"; _add="$2"
+    for _x in ${_old} ${_add}; do
+        [ -n "${_x}" ] && printf '%s\n' "${_x}"
+    done | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+}
+
+_to_arr() {
+    _a=""
+    for _v in $1; do
+        if [ -z "${_a}" ]; then _a="${_v}"; else _a="${_a},${_v}"; fi
+    done
+    printf '[%s]' "${_a}"
+}
 
 edit_tun() {
-    # 每次调用都从空列表开始累加，避免同一进程内重复调用时列表越拼越长
     iplist=""
-    uidlist=""
+    pklist=""
 
     if [ "${auto_route}" != "true" ];then
         yamlcli -f "${temporary_config_file}" set "tun.auto-route" true
@@ -15,56 +37,62 @@ edit_tun() {
         log "info: 已启用adguardhome兼容模式"
         log "info: adguardhome配置文件路径为: ${adguardhome_config_file}"
     fi
-    
-    if [ "${mode}" != "global" ]; then
-        apps=$(sort -u "${filter_packages_file}" 2>/dev/null)
 
-        for appuid in ${apps} ; do
-            # 含冒号且带点号数字的条目视为网段/IP，否则按 UID / userid>uid 处理
-            case "${appuid}" in
+    if [ "${mode}" != "global" ]; then
+        apps=$(sed 's/#.*$//' "${filter_packages_file}" 2>/dev/null | tr -d '\r' | awk 'NF{print $1}' | sort -u)
+        for item in ${apps} ; do
+            case "${item}" in
+                */*)
+                    iplist="${iplist} ${item}"
+                    ;;
                 *:*)
-                    case "${appuid}" in
-                        *[0-9]*.*)
-                            if [ -z "${iplist}" ];then
-                                iplist="${appuid}"
-                            else
-                                iplist="${iplist},${appuid}"
-                            fi
-                            continue
-                            ;;
+                    case "${item}" in
+                        *[!0-9a-fA-F:]* ) pklist="${pklist} ${item}" ;;
+                        *) iplist="${iplist} ${item}" ;;
+                    esac
+                    ;;
+                *.*)
+                    if printf '%s' "${item}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$'; then
+                        iplist="${iplist} ${item}"
+                    else
+                        pklist="${pklist} ${item}"
+                    fi
+                    ;;
+                *)
+                    case "${item}" in
+                        *[A-Za-z]*) pklist="${pklist} ${item}" ;;
+                        *) log "warn: 忽略非法分流条目 ${item}" ;;
                     esac
                     ;;
             esac
-
-            if [ -z "${uidlist}" ];then
-                uidlist="${appuid}"
-            else
-                uidlist="${uidlist},${appuid}"
-            fi
-
-            if [ "${mode}" = "blacklist" ]; then
-                log "info: ${appuid}已排除."
-            else
-                log "info: ${appuid}已代理."
-            fi
         done
-        
+
         if [ "${mode}" = "blacklist" ]; then
-            if [ "${uidlist}" != "" ]; then
-                yamlcli -f "${temporary_config_file}" set "tun.exclude-package" "[${uidlist}]"
-            fi
+            yamlcli -f "${temporary_config_file}" set "tun.include-package" "[]"
+            yamlcli -f "${temporary_config_file}" set "tun.route-address" "[]"
 
-            if [ "${iplist}" != "" ]; then
-                yamlcli -f "${temporary_config_file}" set "tun.route-exclude-address" "[${iplist}]"
+            _cur_pk=$(_parse_list_tokens "$(yamlcli -f "${temporary_config_file}" get 'tun.exclude-package' 2>/dev/null)" | tr '\n' ' ')
+            _cur_ip=$(_parse_list_tokens "$(yamlcli -f "${temporary_config_file}" get 'tun.route-exclude-address' 2>/dev/null)" | tr '\n' ' ')
+            _m_pk=$(_merge_unique "${_cur_pk}" "${pklist}")
+            _m_ip=$(_merge_unique "${_cur_ip}" "${iplist}")
+            if [ -n "${_m_pk}" ]; then
+                yamlcli -f "${temporary_config_file}" set "tun.exclude-package" "$(_to_arr "${_m_pk}")"
             fi
+            if [ -n "${_m_ip}" ]; then
+                yamlcli -f "${temporary_config_file}" set "tun.route-exclude-address" "$(_to_arr "${_m_ip}")"
+            fi
+            log "info: 黑名单已合并生效（排除包 $(printf '%s' "${_m_pk}" | wc -w | tr -d ' ') 个，排除网段 $(printf '%s' "${_m_ip}" | wc -w | tr -d ' ') 条）"
         elif [ "${mode}" = "whitelist" ] ; then
-            if [ "${uidlist}" != "" ]; then
-                yamlcli -f "${temporary_config_file}" set "tun.include-package" "[${uidlist}]"
-            fi
+            yamlcli -f "${temporary_config_file}" set "tun.exclude-package" "[]"
+            yamlcli -f "${temporary_config_file}" set "tun.route-exclude-address" "[]"
 
-            if [ "${iplist}" != "" ]; then
-                yamlcli -f "${temporary_config_file}" set "tun.route-address" "[${iplist}]"
+            if [ -n "${pklist}" ]; then
+                yamlcli -f "${temporary_config_file}" set "tun.include-package" "$(_to_arr "${pklist}")"
             fi
+            if [ -n "${iplist}" ]; then
+                yamlcli -f "${temporary_config_file}" set "tun.route-address" "$(_to_arr "${iplist}")"
+            fi
+            log "info: 白名单已覆写生效（包含包 $(printf '%s' "${pklist}" | wc -w | tr -d ' ') 个）"
         fi
     fi
     log "info: 已自动覆写运行配置"

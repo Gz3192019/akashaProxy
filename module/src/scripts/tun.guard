@@ -1,0 +1,67 @@
+#!/system/bin/sh
+# akashaProxy TUN 守护进程
+# 随 clash.service 启动（仅 TUN + auto-route 模式）。职责：
+#   1. 每 2 秒检查 mihomo 是否存活；
+#   2. 若 mihomo 异常消失（非 stop_service 主动停止）：
+#        - 保存现场 run/kernel.crash.last.log
+#        - 清理残留的 9000~9010 ip rule，立刻恢复直连网络（避免“大部分应用断网”）
+#        - 自动尝试重启一次内核，成功则继续守护；失败则退出并提示
+#   3. 正常停止时由 stop_service 先杀守护并删 guard.pid，不会误触发。
+
+data_dir="/data/adb/akashaProxy"
+. "${data_dir}/clash.config"
+. "${data_dir}/clash.env"
+
+PIDFILE="$1"
+[ -z "${PIDFILE}" ] && PIDFILE="${run_path}/guard.pid"
+echo "$$" > "${PIDFILE}"
+trap 'rm -f "${PIDFILE}"; exit 0' TERM INT
+
+while [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ]; do
+    # 等内核出现（刚启动或自动重启后，最多 15 秒）
+    ap_w=0
+    while [ "${ap_w}" -lt 15 ]; do
+        busybox pidof "${bin_name}" >/dev/null 2>&1 && break
+        [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
+        sleep 1
+        ap_w=$((ap_w + 1))
+    done
+    if ! busybox pidof "${bin_name}" >/dev/null 2>&1; then
+        # 15 秒内内核都没起来：视为启动失败，守护退出（清理交给调用方）
+        [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
+        rm -f "${PIDFILE}"
+        exit 0
+    fi
+
+    # 内核存活期间巡检
+    while busybox pidof "${bin_name}" >/dev/null 2>&1; do
+        [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
+        sleep 2
+    done
+
+    # 正常停止：stop_service 会先杀守护并删 guard.pid
+    [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
+
+    # 到这里说明是异常退出
+    ap_ts="$(TZ=Asia/Shanghai date '+%m-%d %H:%M:%S')"
+    if [ -f "${run_path}/kernel.log" ]; then
+        cp -f "${run_path}/kernel.log" "${run_path}/kernel.crash.last.log" 2>/dev/null
+    fi
+    log "warn: 检测到 ${bin_name} 异常退出（${ap_ts}），已保存崩溃日志 run/kernel.crash.last.log"
+    cleanup_stale_tun_rules
+
+    # 尝试自动重启一次（AKA_NO_GUARD=1 防止 start_service 再起一个守护）
+    sleep 2
+    [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
+    log "info: 正在尝试自动重启 ${bin_name}..."
+    if AKA_NO_GUARD=1 sh "${scripts_dir}/clash.service" -s >/dev/null 2>&1; then
+        log "info: 自动重启成功，守护继续巡检"
+        continue
+    fi
+    cleanup_stale_tun_rules
+    log "err: 自动重启失败，已清理残留规则并恢复直连；请在 WebUI 手动开启代理"
+    rm -f "${PIDFILE}"
+    exit 0
+done
+rm -f "${PIDFILE}" 2>/dev/null
+exit 0

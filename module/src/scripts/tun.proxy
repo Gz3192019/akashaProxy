@@ -2,6 +2,7 @@
 [ -z "$version" ] && . /data/adb/akashaProxy/clash.config
 
 set_tun(){
+    while ip -4 rule del fwmark ${mark_id} table ${table_id} pref ${pref_id} 2>/dev/null; do :; done
     ip -4 rule add fwmark ${mark_id} table ${table_id} pref ${pref_id} 2>/dev/null
     tries=0
     while [ -z "$(ip -4 route show table ${table_id} 2>/dev/null)" ]; do
@@ -23,7 +24,7 @@ set_tun(){
 
     iptables_wait -t mangle -A KERNEL_PRE -j MARK --set-xmark ${mark_id}
     while iptables_wait -t mangle -C PREROUTING -j KERNEL_PRE >/dev/null 2>&1; do
-        iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE >/dev/null 2>&1
+        while iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE 2>/dev/null; do :; done >/dev/null 2>&1
     done
     iptables_wait -t mangle -A PREROUTING -j KERNEL_PRE
 
@@ -34,9 +35,8 @@ set_tun(){
 
     ${scripts_dir}/clash.tool -f # 刷新appuid_file
 
-    if [ "${kernel_enhanced_mode}" = "fake-ip" ]; then
-        mode="blacklist"
-    fi
+    # 修复：原逻辑 fake-ip 强改 mode="blacklist"，会把白名单的 iptables 规则反转成「绕过名单内应用」！
+    # 黑白名单完全由 clash.config 的 mode 决定，不再因 DNS 模式篡改。
 
     if [ -f "${appuid_file}" ]; then
         apps=$(cat "${appuid_file}" | sort -u)
@@ -69,27 +69,27 @@ set_tun(){
     fi
 
     while iptables_wait -t mangle -C OUTPUT -j KERNEL_OUT >/dev/null 2>&1; do
-        iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT >/dev/null 2>&1
+        while iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT 2>/dev/null; do :; done >/dev/null 2>&1
     done
     iptables_wait -t mangle -A OUTPUT -j KERNEL_OUT
 
-    if [ "${ipv6}" = "false" ] ; then
-        echo 1 > /proc/sys/net/ipv6/conf/${tun_device}/disable_ipv6
+    if [ "${ipv6}" = "false" ] && [ -e "/proc/sys/net/ipv6/conf/${tun_device}/disable_ipv6" ]; then
+        echo 1 > /proc/sys/net/ipv6/conf/${tun_device}/disable_ipv6 2>/dev/null
     fi
 }
 
 del_tun(){
-    ip -4 rule del fwmark ${mark_id} lookup ${table_id}
-    ip -4 route del default dev ${tun_device} table ${table_id}
+    while ip -4 rule del fwmark ${mark_id} table ${table_id} pref ${pref_id} 2>/dev/null; do :; done
+    ip -4 route del default dev ${tun_device} table ${table_id} 2>/dev/null
 
     iptables_wait -D FORWARD -o ${tun_device} -j ACCEPT	
 	iptables_wait -D FORWARD -i ${tun_device} -j ACCEPT
 
-    iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT
+    while iptables_wait -t mangle -D OUTPUT -j KERNEL_OUT 2>/dev/null; do :; done
     iptables_wait -t mangle -F KERNEL_OUT
     iptables_wait -t mangle -X KERNEL_OUT
 
-    iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE
+    while iptables_wait -t mangle -D PREROUTING -j KERNEL_PRE 2>/dev/null; do :; done
     iptables_wait -t mangle -F KERNEL_PRE
     iptables_wait -t mangle -X KERNEL_PRE
 

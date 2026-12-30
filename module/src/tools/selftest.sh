@@ -19,6 +19,11 @@ if [ ! -x "$CURL" ]; then
     CURL="$(command -v curl 2>/dev/null)"
 fi
 
+CFG_MODE="$(sed -n 's/^mode=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "$P/clash.config" 2>/dev/null | head -n 1)"
+[ -z "$CFG_MODE" ] && CFG_MODE="blacklist"
+SECRET="$(grep -E '^secret:' "$P/config.yaml" 2>/dev/null | head -n 1 | sed 's/^secret:[[:space:]]*//; s/["'"'"']//g; s/#.*//; s/[[:space:]]*$//')"
+SELF_TMP="$P/run/selftest.log"
+mkdir -p "$P/run" 2>/dev/null
 PASS=0
 FAIL=0
 WARN=0
@@ -77,11 +82,11 @@ fi
 # ---------------------------------------------------------------
 sec "3. 配置语法"
 if [ -f "$P/config.yaml" ]; then
-    if "$K" -d "$P" -t -f "$P/config.yaml" >/tmp/aka_selftest.log 2>&1; then
+    if "$K" -d "$P" -t -f "$P/config.yaml" >"$SELF_TMP" 2>&1; then
         ok "config.yaml 通过 mihomo -t"
     else
         bad "config.yaml 校验失败，错误见下："
-        tail -n 6 /tmp/aka_selftest.log | sed 's/^/        /'
+        tail -n 6 "$SELF_TMP" | sed 's/^/        /'
     fi
 fi
 
@@ -98,10 +103,14 @@ if [ -n "$PID" ]; then
     PORT="$(grep -E '^external-controller' "$P/config.yaml" 2>/dev/null | head -n 1 | sed 's/#.*//; s/.*://' | tr -dc '0-9')"
     [ -z "$PORT" ] && PORT=9090
     if [ -n "$CURL" ] && [ -x "$CURL" ]; then
-        CODE="$("$CURL" -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:$PORT/version" 2>/dev/null)"
+        if [ -n "$SECRET" ]; then
+            CODE="$("$CURL" -s -o /dev/null -w '%{http_code}' --max-time 4 -H "Authorization: Bearer $SECRET" "http://127.0.0.1:$PORT/version" 2>/dev/null)"
+        else
+            CODE="$("$CURL" -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:$PORT/version" 2>/dev/null)"
+        fi
         case "$CODE" in
             200) ok "控制面板 $PORT 正常（免密）" ;;
-            401) ok "控制面板 $PORT 正常（需 secret，返回 401 属预期）" ;;
+            401) bad "控制面板返回 401：config.yaml 的 secret 与运行中内核不一致，WebUI 和 API 会全部鉴权失败" ;;
             000|"") bad "控制面板 $PORT 无响应" ;;
             *) warn "控制面板 $PORT 返回 $CODE" ;;
         esac
@@ -129,12 +138,18 @@ echo "    mangle 相关 $CNT_MANGLE 条 / nat 相关 $CNT_NAT 条 / PREROUTING �
 [ "${JUMP_PRE:-0}" -le 1 ] && ok "PREROUTING 跳转未重复" || bad "PREROUTING 跳转重复 $JUMP_PRE 条"
 
 if [ -n "$PID" ]; then
-    if [ "${mode}" = "socks" ]; then
+    if [ "${CFG_MODE}" = "socks" ]; then
         [ "${CNT_MANGLE:-0}" = 0 ] && ok "socks 模式：不劫持流量，mangle 为 0 正确" || warn "socks 模式却有 mangle 规则"
     elif [ "$TUN_ENABLE" = "true" ] && [ "$AUTO_ROUTE" = "true" ]; then
         # 核心自己接管路由，模块只放行 FORWARD，不需要 mangle/nat
         [ "${CNT_MANGLE:-0}" = 0 ] && ok "TUN + auto-route：由核心接管，mangle 为 0 属预期" || warn "TUN+auto-route 下出现 mangle 规则，可能残留"
-        [ "${FWD:-0}" -ge 1 ] && ok "FORWARD 放行规则存在（$FWD 条）" || warn "FORWARD 无放行规则，回程流量可能被丢"
+        if [ "${FWD:-0}" -gt 2 ]; then
+            warn "FORWARD 放行规则偏多/疑似堆叠重复（$FWD 条），停止再启动一次可去重"
+        elif [ "${FWD:-0}" -ge 1 ]; then
+            ok "FORWARD 放行规则存在（$FWD 条）"
+        else
+            warn "FORWARD 无放行规则，回程流量可能被丢"
+        fi
     elif [ "$TUN_ENABLE" = "true" ] && [ "$AUTO_ROUTE" != "true" ]; then
         [ "${CNT_MANGLE:-0}" -gt 0 ] && ok "TUN + 模块接管：mangle 规则存在（$CNT_MANGLE 条）" || bad "TUN 模式但 mangle 无规则，流量不会进内核"
     else
@@ -197,11 +212,19 @@ fi
 
 # ---------------------------------------------------------------
 echo ""
+sec "出口与 DNS 实测（check 模式同样执行）"
+if [ -n "$PID" ] && [ -n "$CURL" ] && [ -x "$CURL" ]; then
+    ECODE="$("$CURL" -s -o /dev/null -w '%{http_code}' --max-time 8 https://cp.cloudflare.com/generate_204 2>/dev/null)"
+    [ "$ECODE" = "204" ] && ok "HTTPS 出口连通（204）" || warn "HTTPS 出口未返回 204（$ECODE），检查节点或规则"
+    GC="$("$CURL" -s -o /dev/null -w '%{http_code}' --max-time 6 https://www.baidu.com 2>/dev/null)"
+    case "$GC" in 2*|3*) ok "域名解析与 HTTPS 请求正常（百度 $GC）" ;; *) warn "域名访问异常（$GC），检查 DNS 与直连线路" ;; esac
+fi
+
 echo "== 结果 == PASS=$PASS FAIL=$FAIL WARN=$WARN"
 if [ "$FAIL" != 0 ]; then
     echo "有 $FAIL 项未通过，请把上面 [FAIL] 行发我。"
 else
     echo "没有硬性失败。WARN 项建议看一眼，但不一定影响使用。"
 fi
-rm -f /tmp/aka_selftest.log 2>/dev/null
+rm -f "$SELF_TMP" 2>/dev/null
 exit "$FAIL"

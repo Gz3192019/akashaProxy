@@ -23,6 +23,29 @@ update_file() {
 
 . "${scripts_dir}/tun.edit"
 
+# 启动 TUN 守护（异常退出时清理残留规则并自动重启）
+start_tun_guard() {
+    ap_gp="$(cat "${run_path}/guard.pid" 2>/dev/null)"
+    if [ -n "${ap_gp}" ] && kill -0 "${ap_gp}" 2>/dev/null && grep -q "tun.guard" "/proc/${ap_gp}/cmdline" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "${run_path}/guard.pid"
+    nohup sh "${scripts_dir}/tun.guard" "${run_path}/guard.pid" >/dev/null 2>&1 &
+    unset ap_gp
+}
+
+# 停止 TUN 守护（正常停止时先杀守护，避免误判成异常退出）
+stop_tun_guard() {
+    ap_gp="$(cat "${run_path}/guard.pid" 2>/dev/null)"
+    if [ -n "${ap_gp}" ] && grep -q "tun.guard" "/proc/${ap_gp}/cmdline" 2>/dev/null; then
+        kill -15 "${ap_gp}" 2>/dev/null
+        sleep 0.2
+        kill -9 "${ap_gp}" 2>/dev/null
+    fi
+    rm -f "${run_path}/guard.pid"
+    unset ap_gp
+}
+
 boot_module() {
     if [ "${plugins}" != "true" ] ; then
         return
@@ -73,7 +96,8 @@ start_service() {
 
     boot_module
 
-    rm -rf ${logs_file}
+    # 启动不再清空 run.logs，保留历史排障线索（log() 自带 2MB 截断）
+    echo "--- $(TZ=Asia/Shanghai date '+%m-%d %H:%M:%S') 启动 ---" >> "${logs_file}"
 
     if [ -f "${data_dir}/clash.example.yaml" ];then
         log "err: 请将预设配置(clash.example.yaml)重命名为clash.yaml后填写正确配置."
@@ -90,11 +114,13 @@ start_service() {
 
     if [ "${disable_ipv6}" = "true" ]; then
         echo "1" > /proc/sys/net/ipv6/conf/all/disable_ipv6
+        touch "${run_path}/sys_ipv6_changed"
     else
         echo "0" > /proc/sys/net/ipv6/conf/all/disable_ipv6
     fi
 
     if [ "${ipv6}" = "false" ] ; then
+        touch "${run_path}/sys_ipv6_changed"
         for net in $(ls -d /proc/sys/net/ipv6/conf/wlan* /proc/sys/net/ipv6/conf/*data* 2>/dev/null); do
             echo ${net} | grep -q wlan
             if [ $? -eq 0 ] ; then
@@ -134,6 +160,8 @@ start_service() {
     fi
 
     if [ -f "${kernel_bin}" ] ; then
+        # 上次异常退出可能残留 9000~9010 ip rule（此时内核确认未运行），启动前先清理
+        cleanup_stale_tun_rules
         mkdir -p ${run_path}
         chown ${kernel_user_group} ${kernel_bin}
         chmod ${kernel_permissions} ${kernel_bin}
@@ -141,7 +169,7 @@ start_service() {
         chmod 0644 ${temporary_config_file}
         rm -rf ${run_path}/root
         touch ${run_path}/root
-        chmod 777 ${run_path}/root
+        chmod 600 ${run_path}/root
         if [ "${Geo_auto_update}" = "true" ]; then
             log "info: 核心已开启自动更新GeoX 模块不进行操作."
         fi
@@ -156,7 +184,7 @@ start_service() {
 
         [ -f "${logs_file}" ] && sed -i '/^[  ]*$/d' "${logs_file}"
         if [ "${filter_local}" = "true" ] ; then
-            com="${scripts_dir}/clash.tool -m ; sleep 10 ;${scripts_dir}/clash.tool -m ; sleep 10; ${scripts_dir}/clash.tool -m ;sleep 10; ${scripts_dir}/clash.tool -m;sleep 10;${scripts_dir}/clash.tool -m ; sleep 10;${scripts_dir}/clash.tool -m"
+            com="for i in 1 2 3 4 5 6; do ${scripts_dir}/clash.tool -m; [ \$i -lt 6 ] && sleep 10; done"
             echo "*/1 * * * * ${com}" >> ${run_path}/root && log "info: 自动绕过本地ip段已打开."
         fi
     else
@@ -181,23 +209,14 @@ start_service() {
     fi
 
     if [ "${proxyGoogle}" = "true" ] ;then
-        if [ ! -f ${run_path}/Google.dat ];then
-            log "info: 正在获取本机所有Google系app..."
-            echo "\n">${run_path}/Google.dat
-            for packages in $(pm list packages |awk -F : '{print$NF}')$(pm list packages -s |awk -F : '{print$NF}')
-            do
-                echo $packages | grep "google">>${run_path}/Google.dat
-                echo $packages | grep "com.android.vending">>${run_path}/Google.dat
-            done
-        else
-            log "info: 已从缓存文件中获取本机所有Google系app"
-        fi
+        log "info: 正在刷新本机 Google 系 app 列表..."
+        pm list packages 2>/dev/null | awk -F: '{print $NF}' | grep -E 'google|com.android.vending' | sort -u > ${run_path}/Google.dat
     fi
 
     
     if [ "${tun_status}" = "true" ];then
         if [ "${auto_config}" = "true" ] && [  "${auto_tun}" = "true" ];then
-            edit_tun
+            edit_tun || { log "err: TUN 应用分流写入运行时配置失败"; exit 1; }
         fi
     fi
     
@@ -223,7 +242,6 @@ start_service() {
             nohup busybox setuidgid ${kernel_user_group} ${kernel_bin} -d ${data_dir} -f ${temporary_config_file} > ${run_path}/kernel.log 2>&1 &
 
             log "info: 代理模式:${mode}"
-            log "info: ${bin_name}内核已启动."
 
             start_module
         else
@@ -238,8 +256,27 @@ start_service() {
     fi
 
 
+    # 所有模式先确认进程没有秒退（原逻辑 TUN 直接 return，进程秒退也报成功）
+    _alive=0
+    while [ ${_alive} -lt 5 ]; do
+        if [ -n "$(busybox pidof ${kernel_bin} 2>/dev/null)" ]; then break; fi
+        sleep 1
+        _alive=$((_alive + 1))
+    done
+    if [ -z "$(busybox pidof ${kernel_bin} 2>/dev/null)" ]; then
+        log "err: ${bin_name}启动后退出，内核日志末尾："
+        tail -n 10 ${run_path}/kernel.log >> ${logs_file} 2>/dev/null
+        log "err: $(tail -n 3 ${run_path}/kernel.log 2>/dev/null)"
+        cleanup_stale_tun_rules
+        return 1
+    fi
+    log "info: ${bin_name}进程存活确认通过"
+    if [ "${tun_status}" = "true" ] && [ "${auto_route}" = "true" ] && [ "${AKA_NO_GUARD}" != "1" ]; then
+        start_tun_guard
+        log "info: TUN 守护已启动（异常退出自动清理残留规则并尝试重启）"
+    fi
     if [ "${tun_status}" = "true" ]; then
-        return
+        return 0
     fi
     if [ "${port_skipdetection}" = "false" ]; then
         sleep ${WaitStartTime}
@@ -254,6 +291,8 @@ start_service() {
 }
 
 stop_service() {
+    # 先停 TUN 守护，避免它把这次正常停止误判为异常退出
+    stop_tun_guard
     pid="$(busybox pidof ${kernel_bin} 2>/dev/null | awk '{print $1}')"
     if [ -n "${pid}" ]; then
         kill -15 ${pid} 2>/dev/null
@@ -270,21 +309,34 @@ stop_service() {
             sleep 0.3
         fi
     fi
-    rm -rf "${logs_file}"
+    if [ -f "${run_path}/sys_ipv6_changed" ]; then
+        echo 0 > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null
+        for net in $(ls -d /proc/sys/net/ipv6/conf/wlan* /proc/sys/net/ipv6/conf/*data* 2>/dev/null); do
+            echo 1 > ${net}/accept_ra 2>/dev/null
+            echo 0 > ${net}/disable_ipv6 2>/dev/null
+        done
+        rm -f "${run_path}/sys_ipv6_changed"
+        log "info: 已恢复系统 IPv6 设置"
+    fi
+    # 保留 run.logs，供 WebUI 与自检查看停止前日志
+    cleanup_stale_tun_rules
     log "info: 已停止${bin_name}内核."
     stop_module
+    return 0
 }
 
+_svc_rc=0
 while getopts ":sk" signal ; do
     case ${signal} in
         s)
-            start_service
+            start_service || _svc_rc=$?
             ;;
         k)
-            stop_service
+            stop_service || _svc_rc=$?
             ;;
         ?)
             echo ""
             ;;
     esac
 done
+exit ${_svc_rc}

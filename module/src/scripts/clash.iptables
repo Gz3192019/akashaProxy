@@ -20,11 +20,13 @@ start_iptables() {
 
             log "info: 当前为:Tun模式."
             if [ "${auto_route}" = "true" ]; then
-                  
+                while iptables_wait -D FORWARD -o ${tun_device} -j ACCEPT 2>/dev/null; do :; done
+                while iptables_wait -D FORWARD -i ${tun_device} -j ACCEPT 2>/dev/null; do :; done
                 iptables_wait -I FORWARD -o ${tun_device} -j ACCEPT
                 iptables_wait -I FORWARD -i ${tun_device} -j ACCEPT
                 log "info: auto_route已开启核心自动处理路由."
             else
+                ${scripts_dir}/tun.proxy -k >/dev/null 2>&1
                 ${scripts_dir}/tun.proxy -s
                 log "info: Tun规则应用成功."
             fi
@@ -48,15 +50,14 @@ start_iptables() {
 
 
 stop_iptables() {
-    if [ "${mode}" = "socks" ] && [ "${tun_status}" = "true" ];then
-        log "warn: 当socks模式下不可开启Tun."
-        yamlcli -f ${temporary_config_file} set "tun.enable" false
-        log "warn: 已把运行时配置文件中的 tun.enable 置为 false."
-        return 0
-    fi
-    
+    # 清理时不因当前 mode=socks 或 tun_status 配置值提前退出，统一把三种接管方式残留都清一遍，杜绝切模式后规则残留
     if [ "${mode}" = "socks" ];then
-        log "info: 当前为:socks模式."
+        log "info: 当前为socks模式，开始兜底清理可能残留的旧接管规则."
+        ${scripts_dir}/tun.proxy -k >/dev/null 2>&1
+        ${scripts_dir}/tproxy.proxy -k >/dev/null 2>&1
+        ${scripts_dir}/redirect.proxy -k >/dev/null 2>&1
+        while iptables_wait -D FORWARD -o ${tun_device} -j ACCEPT 2>/dev/null; do :; done
+        while iptables_wait -D FORWARD -i ${tun_device} -j ACCEPT 2>/dev/null; do :; done
         return 0
     fi
 
@@ -67,8 +68,8 @@ stop_iptables() {
             log "info: 当前为:Tun模式."
             if [ "${auto_route}" = "true" ]; then
                   
-                iptables_wait -D FORWARD -o ${tun_device} -j ACCEPT
-                iptables_wait -D FORWARD -i ${tun_device} -j ACCEPT
+                while iptables_wait -D FORWARD -o ${tun_device} -j ACCEPT 2>/dev/null; do :; done
+                while iptables_wait -D FORWARD -i ${tun_device} -j ACCEPT 2>/dev/null; do :; done
                 log "info: auto_route已关闭核心自动处理路由."
             else
                 ${scripts_dir}/tun.proxy -k

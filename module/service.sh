@@ -19,7 +19,9 @@ unset _sd
 if [ ! -d ${data_dir}/run ]; then
     mkdir -p ${data_dir}/run
 fi
-crond -c ${data_dir}/run
+if ! pgrep -f "crond -c ${data_dir}/run" >/dev/null 2>&1; then
+    crond -c ${data_dir}/run
+fi
 
 if [ "${compatible_dashboard}" = "true" ] ; then
     [ -L /data/clash ] || ln -s /data/adb/akashaProxy /data/clash
@@ -40,7 +42,8 @@ if [ "${self_start}" = "true" ] ; then
         i=$((i + 1))
     done
 
+    # 不再整体重定向到 run.logs：log() 内部已写 run.logs 并输出 stdout，重定向会导致启动日志双份
     (
         "${data_dir}/scripts/clash.service" -s && "${data_dir}/scripts/clash.iptables" -s
-    ) >> "${data_dir}/run/run.logs" 2>&1 &
+    ) >/dev/null 2>&1 &
 fi
