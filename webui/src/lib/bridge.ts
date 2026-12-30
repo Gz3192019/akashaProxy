@@ -63,17 +63,40 @@ export function shQuote(v: string): string {
 
 /**
  * 以 root 执行脚本。
- * 关键兼容性：ksu.exec 在不同 root 管理器（KernelSU / KernelSU Next / SukiSU）里
- * 不保证直接运行在 uid 0，旧版 v4 WebUI 一直靠显式 `su -c` 提权才能读写 0600 的 config.yaml。
- * 因此这里按顺序尝试：
- *   1) `su -c`（旧版验证可用的通道）
- *   2) `/data/adb/ksu/bin/su -c`（KernelSU / SukiSU 固定路径）
- *   3) `sh -c ... < /dev/null`（若 ksu.exec 本身已是 root）
- * 脚本经 base64 写入 /data/local/tmp 临时文件再执行，避免中文/引号转义问题；
- * base64 缺失时 && 会短路让退出码非 0，不会把空执行误判成成功。
+ * 关键兼容性（l4）：
+ * KernelSU 稳定版（v3.2~v3.3.2 等）的 WebViewInterface.exec 用
+ * `webView.loadUrl("javascript:...")` 回传 stdout/stderr，而 loadUrl 的 javascript: URL
+ * 会把输出里的 `#` 当成 URL fragment（config.yaml 满是 # 注释）、并把 `%XX` 做 URL 解码，
+ * 导致回调脚本被截断/语法错误，Promise 永远不回调，前端只能在超时后报「无法读取 config.yaml」。
+ * 所以这里让 shell 自己启动脚本并收集输出，只回传纯 ASCII 的 base64 信封，前端再解码。
+ * 同时保留多通道尝试：ksu.exec 直连 → su -c → /data/adb/ksu/bin/su -c。
  */
 export async function runRoot(script: string, timeoutMs = 35000): Promise<RawResult> {
   if (!isRealKsu()) return { errno: -1, out: '', err: '当前不在 KernelSU/Magisk WebUI 环境' };
+
+  const b64ToUtf8 = (b: string): string => {
+    const clean = b.replace(/\s+/g, '');
+    if (!clean) return '';
+    try {
+      const bin = atob(clean);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes);
+    } catch {
+      return '';
+    }
+  };
+
+  const parseEnvelope = (stdout: string): RawResult | null => {
+    const rcM = stdout.match(/__AKA_RC__(-?\d+)/);
+    const outIdx = stdout.indexOf('__AKA_OUT__');
+    const errIdx = stdout.indexOf('__AKA_ERR__');
+    if (!rcM || outIdx < 0 || errIdx < 0 || errIdx < outIdx) return null;
+    const outPart = stdout.slice(outIdx + '__AKA_OUT__'.length, errIdx);
+    const errPart = stdout.slice(errIdx + '__AKA_ERR__'.length);
+    return { errno: Number(rcM[1]), out: b64ToUtf8(outPart), err: b64ToUtf8(errPart).trim() };
+  };
+
   try {
     const { exec } = await import('kernelsu');
     const runOnce = async (cmd: string): Promise<RawResult> => {
@@ -87,27 +110,40 @@ export async function runRoot(script: string, timeoutMs = 35000): Promise<RawRes
         err: (r.stderr ?? '').trim(),
       };
     };
+
     const b64 = utf8ToBase64(script);
-    const tmp = `/data/local/tmp/.aka_wui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.sh`;
-    const payload = `T='${tmp}'; (printf '%s' '${b64}' | base64 -d > "$T") && sh "$T" < /dev/null; rc=$?; rm -f "$T"; exit $rc`;
-    const direct = `sh -c ${shQuote(script)} < /dev/null`;
+    const tag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const wsh = `/data/local/tmp/.aka_wui_${tag}.sh`;
+    const wout = `/data/local/tmp/.aka_out_${tag}`;
+    const werr = `/data/local/tmp/.aka_err_${tag}`;
+    const wrapper = `if printf '%s' '${b64}' | base64 -d > '${wsh}' 2>/dev/null; then
+  sh '${wsh}' < /dev/null > '${wout}' 2> '${werr}'
+  RC=$?
+  echo "__AKA_RC__$RC"
+  echo "__AKA_OUT__"
+  base64 '${wout}' 2>/dev/null
+  echo "__AKA_ERR__"
+  base64 '${werr}' 2>/dev/null
+  rm -f '${wsh}' '${wout}' '${werr}'
+else
+  echo '__AKA_DEAD__'
+fi`;
     const attempts = [
-      `su -c ${shQuote(payload)}`,
-      `/data/adb/ksu/bin/su -c ${shQuote(payload)}`,
-      direct,
+      wrapper,
+      `su -c ${shQuote(wrapper)}`,
+      `/data/adb/ksu/bin/su -c ${shQuote(wrapper)}`,
     ];
+
     let last: RawResult = { errno: 1, out: '', err: '' };
-    for (let i = 0; i < attempts.length; i++) {
-      const r = await runOnce(attempts[i]);
-      if (r.errno === 0 || r.out) return r;
-      last = r;
-      if (i < attempts.length - 1) {
-        // 只有提权/工具通道本身不可用时才换下一条；脚本真的执行失败则直接返回，避免重复副作用
-        const channelBroken = r.errno === 127
-          || /not found|inaccessible|no such file|not permitted|not allowed|unknown user/i.test(r.err);
-        if (channelBroken) continue;
-      }
-      return r;
+    for (const cmd of attempts) {
+      const raw = await runOnce(cmd);
+      const env = parseEnvelope(raw.out);
+      if (env) return env;
+      // 没拿到信封：说明通道不可用或回调被截断，尝试下一个通道
+      last = raw.out.includes('__AKA_DEAD__')
+        ? { errno: 97, out: '', err: '临时脚本解码失败（base64 不可用）' }
+        : raw;
+      if (raw.errno === 124) break;
     }
     return last;
   } catch (err) {

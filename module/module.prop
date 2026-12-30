@@ -1,7 +1,7 @@
 id=akashaProxy
 name=akashaProxy
-version=v5.3-robust-20261231l3
-versionCode=2026122615
+version=v5.3-robust-20261231l4
+versionCode=2026122616
 author=akashaProxy developer & Gz319
 
-description=Mihomo 内核终端透明代理（全量修复+全新 WebUI）：含全部脚本修复与 HyperOS 风格 WebUI（策略选择与延迟测速、实时速率曲线、中文应用多选、底部抽屉、深色与主题色、平板侧栏布局）；内置模板配置（订阅占位符，装完在 WebUI 填写）；新增 TUN 守护：内核异常退出自动清理残留路由并尝试重启；安装预检失败时自动用包内 GeoIP/GeoSite 修复损坏数据；WebUI root 提权恢复显式 su -c（兼容 SukiSU/Next，修复新增订阅读不到 config.yaml）
+description=Mihomo 内核终端透明代理（全量修复+全新 WebUI）：含全部脚本修复与 HyperOS 风格 WebUI（策略选择与延迟测速、实时速率曲线、中文应用多选、底部抽屉、深色与主题色、平板侧栏布局）；内置模板配置（订阅占位符，装完在 WebUI 填写）；新增 TUN 守护：内核异常退出自动清理残留路由并尝试重启；安装预检失败时自动用包内 GeoIP/GeoSite 修复损坏数据；WebUI root 命令回传统一改为 base64 信封，修复 KernelSU 稳定版 loadUrl 回调被 config.yaml 的 # 截断导致新增订阅失败
