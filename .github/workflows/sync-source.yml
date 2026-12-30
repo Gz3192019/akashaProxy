@@ -1,0 +1,50 @@
+name: sync-source
+
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-source.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取得仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 下载并校验脱敏源码归档
+        run: |
+          set -euo pipefail
+          URL='https://aka.doubaocdn.com/s/UIEUeaR6nU'
+          curl -fL --retry 3 --max-time 120 -o /tmp/src.tar.gz "$URL"
+          echo "c573ecb56eef1a8bb9f4a42f24fa0dad62ff220733e5d583532cf739f4984ec0  /tmp/src.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/src
+          tar -xzf /tmp/src.tar.gz -C /tmp/src
+          rm -rf /tmp/src/.github
+          test -f /tmp/src/README.md
+          test -f /tmp/src/webui/src/tabs/OverviewTab.tsx
+          test -f /tmp/src/module/src/scripts/tun.guard
+          test -f /tmp/src/module/src/config.example.yaml
+          grep -q GEO_FIXED /tmp/src/module/customize.sh
+          grep -q '没有 root 命令通道' /tmp/src/webui/src/lib/useController.tsx
+          if grep -rniE 'csnau|xfltd|268950991|fc8c2639' /tmp/src/module /tmp/src/webui/src; then
+            echo 'privacy gate failed'
+            exit 1
+          fi
+          echo 'source archive verified'
+
+      - name: 替换仓库内容并推送（保留 .github）
+        run: |
+          set -euo pipefail
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
+          ( cd /tmp/src && tar -cf - . ) | tar -xf - -C .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "akashaProxy v5.3-robust-20261231l2：WebUI root 命令通道兼容 SukiSU，读取配置失败给出具体原因"
+          git push origin HEAD:main
