@@ -1,0 +1,27 @@
+name: Sync source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-source.yml']
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and replace
+        run: |
+          curl -fL --retry 3 -o /tmp/repo_sync_l7.tar.gz https://aka.doubaocdn.com/s/qM06eVqojR
+          echo '5004a6989aa211bc58431135f755866684c25aee51a8d518fefb42722f387d70  /tmp/repo_sync_l7.tar.gz' | sha256sum -c -
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          tar -xzf /tmp/repo_sync_l7.tar.gz -C /tmp/src --strip-components=1
+          find . -mindepth 1 -maxdepth 1 ! -name .github ! -name .git -exec rm -rf {} +
+          cp -a /tmp/src/. .
+      - name: Commit
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git add -A
+          git commit -m 'akashaProxy v5.3-robust-20261231l7：精简模块描述并加入快捷方式图标' || true
+          git push
