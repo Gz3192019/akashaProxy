@@ -243,11 +243,21 @@ start_service() {
             fi
             [ -f "${run_path}/kernel.log" ] && mv -f "${run_path}/kernel.log" "${run_path}/kernel.old.log"
             ulimit -SHn 1000000
-            if busybox setsid true 2>/dev/null; then
+            _kernel_start_mode="direct"
+            _sup_pid="$(cat "${run_path}/supervisor.pid" 2>/dev/null)"
+            if [ "${AKA_DIRECT_KERNEL}" != "1" ] && [ -n "${_sup_pid}" ] && kill -0 "${_sup_pid}" 2>/dev/null && grep -q "kernel.supervisor" "/proc/${_sup_pid}/cmdline" 2>/dev/null; then
+                # 由开机常驻监督进程拉起内核：内核不隶属 WebUI/KernelSU 会话，不会随管理器 cgroup 被回收
+                rm -f "${run_path}/start.result"
+                printf '%s\n%s\n%s\n' "${kernel_bin}" "${kernel_user_group}" "${temporary_config_file}" > "${run_path}/start.request.tmp" && mv -f "${run_path}/start.request.tmp" "${run_path}/start.request"
+                echo 1 > "${run_path}/want"
+                _kernel_start_mode="supervisor"
+                log "info: 已通知开机监督进程启动 ${bin_name}"
+            elif busybox setsid true 2>/dev/null; then
                 nohup busybox setsid busybox setuidgid ${kernel_user_group} ${kernel_bin} -d ${data_dir} -f ${temporary_config_file} > ${run_path}/kernel.log 2>&1 &
             else
                 nohup busybox setuidgid ${kernel_user_group} ${kernel_bin} -d ${data_dir} -f ${temporary_config_file} > ${run_path}/kernel.log 2>&1 &
             fi
+            unset _sup_pid
 
             log "info: 代理模式:${mode}"
 
@@ -279,9 +289,12 @@ start_service() {
         return 1
     fi
     log "info: ${bin_name}进程存活确认通过"
-    if [ "${tun_status}" = "true" ] && [ "${auto_route}" = "true" ] && [ "${AKA_NO_GUARD}" != "1" ]; then
+    if [ "${tun_status}" = "true" ] && [ "${auto_route}" = "true" ] && [ "${AKA_NO_GUARD}" != "1" ] && [ "${_kernel_start_mode}" != "supervisor" ]; then
         start_tun_guard
         log "info: TUN 守护已启动（异常退出自动清理残留规则并尝试重启）"
+    fi
+    if [ "${_kernel_start_mode}" = "supervisor" ]; then
+        log "info: 内核由开机监督进程托管（异常退出自动清理残留规则并尝试重启）"
     fi
     if [ "${tun_status}" = "true" ]; then
         return 0
@@ -299,6 +312,9 @@ start_service() {
 }
 
 stop_service() {
+    # 先撤销运行期望，避免监督进程把本次正常停止误判为异常退出
+    echo 0 > "${run_path}/want" 2>/dev/null
+    rm -f "${run_path}/start.request" "${run_path}/start.result"
     # 先停 TUN 守护，避免它把这次正常停止误判为异常退出
     stop_tun_guard
     pid="$(busybox pidof ${kernel_bin} 2>/dev/null | awk '{print $1}')"

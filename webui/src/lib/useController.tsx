@@ -399,7 +399,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let cancelled = false;
     let tick = 0;
     const poll = async () => {
-      if (cancelled || document.visibilityState !== 'visible' || !apiRef.current) return;
+      if (cancelled || !apiRef.current) return;
       try {
         const v = await apiRef.current.version();
         if (cancelled) return;
@@ -447,8 +447,26 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       tick++;
     };
-    const timer = setInterval(poll, 2000);
-    return () => { cancelled = true; clearInterval(timer); };
+    // 只在 WebUI 处于前台可见时轮询（3 秒一次）；切到后台/退到桌面立即停掉定时器，不空转耗电
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const startTimer = () => {
+      if (timer || cancelled) return;
+      timer = setInterval(poll, 3000);
+    };
+    const stopTimer = () => {
+      if (timer) { clearInterval(timer); timer = null; }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') { void poll(); startTimer(); }
+      else stopTimer();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    if (document.visibilityState === 'visible') startTimer();
+    return () => {
+      cancelled = true;
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [ready, isDemo, demo]);
 
   const loadLogs = useCallback(async () => {

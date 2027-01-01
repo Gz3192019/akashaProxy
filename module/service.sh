@@ -27,6 +27,26 @@ if [ "${compatible_dashboard}" = "true" ] ; then
     [ -L /data/clash ] || ln -s /data/adb/akashaProxy /data/clash
 fi
 
+# 重置上次运行状态，并拉起常驻监督进程（独立于 KernelSU 管理器的会话/cgroup）
+rm -f ${data_dir}/run/want ${data_dir}/run/start.request ${data_dir}/run/start.result \
+      ${data_dir}/run/guard.pid ${data_dir}/run/guard.heartbeat 2>/dev/null
+sup_pid="$(cat ${data_dir}/run/supervisor.pid 2>/dev/null)"
+if [ -z "${sup_pid}" ] || ! kill -0 "${sup_pid}" 2>/dev/null; then
+    if busybox setsid true 2>/dev/null; then
+        nohup busybox setsid sh ${data_dir}/scripts/kernel.supervisor </dev/null >/dev/null 2>&1 &
+    else
+        nohup sh ${data_dir}/scripts/kernel.supervisor </dev/null >/dev/null 2>&1 &
+    fi
+    i=0
+    while [ "${i}" -lt 10 ]; do
+        sup_pid="$(cat ${data_dir}/run/supervisor.pid 2>/dev/null)"
+        [ -n "${sup_pid}" ] && kill -0 "${sup_pid}" 2>/dev/null && break
+        sleep 0.3
+        i=$((i + 1))
+    done
+fi
+unset sup_pid i
+
 # 等网络就绪再起内核：开机初期 DNS/订阅拉取会全失败
 # 最多等 20 秒，等不到也照样启动（不阻塞开机）
 if [ "${self_start}" = "true" ] ; then

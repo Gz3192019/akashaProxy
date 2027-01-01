@@ -1,0 +1,167 @@
+#!/system/bin/sh
+# akashaProxy 常驻内核监督进程（由 service.sh 开机拉起，不隶属 WebUI/KernelSU 会话）
+# WebUI 的 clash.service -s 只写启动请求文件，由本进程启动 mihomo，确保内核不随管理器会话 cgroup 被回收。
+# 同时承担 TUN 守护：内核异常消失时保存日志、清理残留 ip rule、自动重启（带连续失败熔断）。
+
+data_dir="/data/adb/akashaProxy"
+. "${data_dir}/clash.config"
+. "${data_dir}/clash.env"
+
+PIDFILE="${run_path}/supervisor.pid"
+WANT="${run_path}/want"
+REQ="${run_path}/start.request"
+RESULT="${run_path}/start.result"
+GLOG="${run_path}/guard.log"
+HBFILE="${run_path}/guard.heartbeat"
+
+glog() {
+    _gts="$(TZ=Asia/Shanghai date '+%m-%d %H:%M:%S')"
+    echo "[${_gts}] supervisor=$$ $*" >> "${GLOG}" 2>/dev/null
+    if [ -f "${GLOG}" ] && [ "$(wc -c < "${GLOG}" 2>/dev/null || echo 0)" -gt 131072 ]; then
+        tail -c 65536 "${GLOG}" > "${GLOG}.tmp" 2>/dev/null && mv -f "${GLOG}.tmp" "${GLOG}"
+    fi
+}
+
+heartbeat() {
+    echo "$(TZ=Asia/Shanghai date '+%m-%d %H:%M:%S') supervisor=$$ kernel=$(busybox pidof "${bin_name}" 2>/dev/null | awk '{print $1}') want=$(cat "${WANT}" 2>/dev/null)" > "${HBFILE}" 2>/dev/null
+}
+
+# 单实例
+old_pid="$(cat "${PIDFILE}" 2>/dev/null)"
+if [ -n "${old_pid}" ] && kill -0 "${old_pid}" 2>/dev/null && grep -q "kernel.supervisor" "/proc/${old_pid}/cmdline" 2>/dev/null; then
+    exit 0
+fi
+echo "$$" > "${PIDFILE}"
+glog "监督进程启动：cgroup=$(tr '\n' ' ' < /proc/$$/cgroup 2>/dev/null)"
+heartbeat
+
+launch_kernel() {
+    _bin="$1"; _group="$2"; _cfg="$3"
+    if busybox setsid true 2>/dev/null; then
+        nohup busybox setsid busybox setuidgid "${_group}" "${_bin}" -d "${data_dir}" -f "${_cfg}" > "${run_path}/kernel.log" 2>&1 &
+    else
+        nohup busybox setuidgid "${_group}" "${_bin}" -d "${data_dir}" -f "${_cfg}" > "${run_path}/kernel.log" 2>&1 &
+    fi
+}
+
+launch_pending=0
+last_launch=0
+rapid_deaths=0
+hb_count=0
+alive_last=0
+
+while true; do
+    [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || { glog "PID 文件失效，监督进程退出"; exit 0; }
+    heartbeat
+
+    # 1) 处理 WebUI / clash.service 发来的启动请求
+    if [ -f "${REQ}" ]; then
+        req_bin="$(sed -n '1p' "${REQ}" 2>/dev/null)"
+        req_group="$(sed -n '2p' "${REQ}" 2>/dev/null)"
+        req_cfg="$(sed -n '3p' "${REQ}" 2>/dev/null)"
+        rm -f "${REQ}"
+        echo 1 > "${WANT}"
+        if [ -z "${req_bin}" ] || [ ! -x "${req_bin}" ] || [ -z "${req_cfg}" ] || [ ! -f "${req_cfg}" ]; then
+            echo "fail: 启动参数无效" > "${RESULT}"
+            glog "拒绝启动请求：bin=${req_bin} cfg=${req_cfg}"
+            sleep 1
+            continue
+        fi
+        if busybox pidof "${bin_name}" >/dev/null 2>&1; then
+            echo "ok: already running" > "${RESULT}"
+            alive_last=1
+            launch_pending=0
+        else
+            glog "收到启动请求：bin=${req_bin} group=${req_group}"
+            # 如果残留了旧的 tun.guard，一并收掉，由监督进程接管
+            og="$(cat "${run_path}/guard.pid" 2>/dev/null)"
+            if [ -n "${og}" ] && grep -q "tun.guard" "/proc/${og}/cmdline" 2>/dev/null; then
+                kill -15 "${og}" 2>/dev/null
+            fi
+            rm -f "${run_path}/guard.pid"
+            launch_kernel "${req_bin}" "${req_group}" "${req_cfg}"
+            last_launch="$(date +%s)"
+            launch_pending=1
+            rapid_deaths=0
+            alive_last=0
+            echo "ok" > "${RESULT}"
+            glog "已由监督进程启动 ${bin_name}"
+        fi
+        sleep 1
+        continue
+    fi
+
+    want="$(cat "${WANT}" 2>/dev/null)"
+    if busybox pidof "${bin_name}" >/dev/null 2>&1; then
+        alive_last=1
+        hb_count=$((hb_count + 1))
+        if [ $((hb_count % 30)) -eq 0 ]; then
+            glog "心跳正常：${bin_name} 存活"
+        fi
+        sleep 1
+        continue
+    fi
+
+    if [ "${want}" != "1" ]; then
+        alive_last=0
+        launch_pending=0
+        sleep 1
+        continue
+    fi
+
+    now="$(date +%s)"
+    # 刚发起启动，给内核留几秒初始化
+    if [ "${launch_pending}" = "1" ] && [ $((now - last_launch)) -lt 6 ]; then
+        sleep 1
+        continue
+    fi
+
+    # 到这里说明：期望运行中（want=1），但内核进程不在 → 异常消失
+    glog "检测到 ${bin_name} 异常消失，准备清理并重启"
+    log "warn: 检测到 ${bin_name} 异常退出，监督进程已介入"
+    if [ -f "${run_path}/kernel.log" ]; then
+        cp -f "${run_path}/kernel.log" "${run_path}/kernel.crash.last.log" 2>/dev/null
+    fi
+    cleanup_stale_tun_rules
+
+    if [ $((now - last_launch)) -lt 20 ]; then
+        rapid_deaths=$((rapid_deaths + 1))
+    else
+        rapid_deaths=0
+    fi
+
+    if [ "${rapid_deaths}" -ge 3 ]; then
+        glog "内核短时间内连续异常退出 ${rapid_deaths} 次，停止自动重启并清理残留规则"
+        log "err: 内核连续多次异常退出，已清理残留规则恢复直连；请在 WebUI 手动开启"
+        echo 0 > "${WANT}"
+        launch_pending=0
+        alive_last=0
+        sleep 2
+        continue
+    fi
+
+    log "info: 监督进程 3 秒后自动重启 ${bin_name}"
+    sleep 3
+    if [ "$(cat "${WANT}" 2>/dev/null)" = "1" ]; then
+        glog "尝试自动重启 ${bin_name}..."
+        AKA_NO_GUARD=1 AKA_DIRECT_KERNEL=1 sh "${scripts_dir}/clash.service" -s >/dev/null 2>&1
+        _rc=$?
+        last_launch="$(date +%s)"
+        if [ "${_rc}" = "0" ] && busybox pidof "${bin_name}" >/dev/null 2>&1; then
+            glog "自动重启成功"
+            log "info: 自动重启成功，监督进程继续巡检"
+            launch_pending=1
+            alive_last=1
+        else
+            glog "自动重启失败（rc=${_rc}）"
+            log "err: 自动重启失败，已清理残留规则并恢复直连"
+            cleanup_stale_tun_rules
+            echo 0 > "${WANT}"
+            launch_pending=0
+            alive_last=0
+            rm -f "${PIDFILE}" "${HBFILE}"
+            exit 0
+        fi
+    fi
+    sleep 1
+done
