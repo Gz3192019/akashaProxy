@@ -8,6 +8,7 @@ import Btn from '../components/Btn.vue';
 import Group from '../components/Group.vue';
 import Row from '../components/Row.vue';
 import Switch from '../components/Switch.vue';
+import { MiuixProgressIndicator } from 'miuix-vue';
 import type { SubscriptionInfo } from '../lib/types';
 const SUB_THEMES = [
   { bg: '#EAF2FF', fg: '#2F80ED', grad: 'linear-gradient(90deg, #3B8CFF, #6BB2FF)' },
@@ -22,6 +23,14 @@ const autoSub = computed(() => (S.snap.value?.configValues.auto_updateSubcript ?
 const themeOf = (i: number) => SUB_THEMES[i % SUB_THEMES.length];
 const used = (s: SubscriptionInfo) => s.upload + s.download;
 const pct = (s: SubscriptionInfo) => s.total > 0 ? Math.min(100, (used(s) / s.total) * 100) : 0;
+const barColor = (s: SubscriptionInfo) => {
+  const p = pct(s);
+  return p > 90 ? '#e5484d' : p > 78 ? '#eb8a1a' : 'var(--accent)';
+};
+function toggleAutoSub() {
+  if (S.busyKeys.value.has('cfg:auto_updateSubcript')) return;
+  void S.setClashVar('auto_updateSubcript', String(!autoSub.value), true);
+}
 function confirmDelete(s: SubscriptionInfo) {
   S.askConfirm({ title: `删除订阅「${s.name}」？`, message: '将从 config.yaml 的 proxy-providers 中移除该机场配置并热重载，引用它的分组如果依赖节点池需留意。', confirmText: '删除', danger: true, onConfirm: () => { void S.removeSub(s.name); } });
 }
@@ -30,8 +39,8 @@ function confirmDelete(s: SubscriptionInfo) {
   <div class="tab-stack">
     <Group title="订阅总览" footer="用量查询优先直连拉取响应头，失败后自动改走代理端口兜底；强制拉取节点通过内核 provider 接口立即重新下载订阅。">
       <template #right><button type="button" class="text-link" :disabled="S.usageBusyAll.value" @click="S.queryUsage()">{{ S.usageBusyAll.value ? '查询中…' : '刷新全部用量' }}</button></template>
-      <Row icon="clock" iconColor="blue" title="定时自动更新订阅" sub="内置 crond 每天 08:00 自动拉取">
-        <template #right><Switch :checked="autoSub" @change="(v) => S.setClashVar('auto_updateSubcript', String(v), true)" /></template>
+      <Row icon="clock" iconColor="blue" title="定时自动更新订阅" sub="内置 crond 每天 08:00 自动拉取" clickable @click="toggleAutoSub">
+        <template #right><Switch :checked="autoSub" :disabled="S.busyKeys.value.has('cfg:auto_updateSubcript')" @change="(v) => S.setClashVar('auto_updateSubcript', String(v), true)" /></template>
       </Row>
     </Group>
     <div class="sub-grid">
@@ -53,7 +62,8 @@ function confirmDelete(s: SubscriptionInfo) {
             <span v-if="s.total > 0" class="sn-total"> / {{ fmtBytes(s.total) }}</span>
             <span v-if="s.total > 0" class="sn-pct">剩余 {{ Math.max(0, 100 - pct(s)).toFixed(1) }}%</span>
           </div>
-          <div class="progress"><div class="progress-fill" :style="{ width: `${s.total > 0 ? Math.max(2, pct(s)) : 0}%`, background: pct(s) > 90 ? 'linear-gradient(90deg, #E34C5B, #F07B7B)' : pct(s) > 78 ? 'linear-gradient(90deg, #EB8A1A, #F5B84D)' : themeOf(idx).grad }" /></div>
+          <MiuixProgressIndicator v-if="s.total > 0" type="linear" :size="8" :progress="pct(s) / 100" class="sub-progress" :style="{ '--m-color-primary': barColor(s) }" />
+          <div v-else class="progress sub-progress-track" />
         </div>
         <div class="sub-bottom-bar">
           <button type="button" class="sub-act-pill" :disabled="S.usageBusyName.value === s.name || (S.usageBusyAll.value && S.usageBusyName.value === null)" @click="S.queryUsage(s.name)">

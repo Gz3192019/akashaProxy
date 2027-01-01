@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, nextTick } from 'vue';
+import OverviewTabComp from './tabs/OverviewTab.vue';
 import * as S from './lib/store';
 import Icon from './components/Icon.vue';
 import NodePicker from './components/NodePicker.vue';
@@ -9,7 +10,6 @@ import BottomSheet from './components/BottomSheet.vue';
 import AppsPickerSheet from './components/AppsPickerSheet.vue';
 import SubFormSheet from './components/SubFormSheet.vue';
 import RestoreSheet from './components/RestoreSheet.vue';
-import OverviewTab from './tabs/OverviewTab.vue';
 import ProxiesTab from './tabs/ProxiesTab.vue';
 import SubsTab from './tabs/SubsTab.vue';
 import AppsTab from './tabs/AppsTab.vue';
@@ -31,18 +31,22 @@ const onRestartEvent = () => { void S.restartCore(false); };
 function applyHash() { const h = window.location.hash.replace('#', '') as TabId; if (TABS.some((t) => t.id === h)) tab.value = h; }
 onMounted(() => { onScroll(); window.addEventListener('scroll', onScroll, { passive: true }); window.addEventListener('aka:restart-core', onRestartEvent); applyHash(); window.addEventListener('hashchange', applyHash); });
 onBeforeUnmount(() => { window.removeEventListener('scroll', onScroll); window.removeEventListener('aka:restart-core', onRestartEvent); window.removeEventListener('hashchange', applyHash); });
-function switchTab(next: TabId) {
+async function switchTab(next: TabId, resetTop = false) {
   if (next === tab.value) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
   scrollMem[tab.value] = window.scrollY;
+  const targetTop = resetTop ? 0 : (scrollMem[next] || 0);
   tab.value = next;
   try { window.history.replaceState(null, '', `#${next}`); } catch { /* ignore */ }
-  requestAnimationFrame(() => { window.scrollTo({ top: next === 'overview' ? 0 : (scrollMem[next] || 0), behavior: 'instant' as ScrollBehavior }); });
+  await nextTick();
+  requestAnimationFrame(() => { window.scrollTo({ top: targetTop, behavior: 'instant' as ScrollBehavior }); });
 }
 const curTab = computed(() => TABS.find((t) => t.id === tab.value) || TABS[0]);
+const TAB_COMPONENTS = { overview: OverviewTabComp, proxies: ProxiesTab, subs: SubsTab, apps: AppsTab, tools: ToolsTab };
+const activeComponent = computed(() => TAB_COMPONENTS[tab.value]);
 const tabIdx = computed(() => Math.max(0, TABS.findIndex((t) => t.id === tab.value)));
 const globalNow = computed(() => S.groups.value.find((g) => g.name === '全局代理')?.now || '');
-const isDark = computed(() => S.themeMode.value === 'dark' || (S.themeMode.value === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches));
-const subTitle = computed(() => tab.value === 'overview' ? `${S.running.value ? '运行中' : '已停止'}${S.running.value && S.modeValue.value ? ` · ${S.modeValue.value === 'blacklist' ? '黑名单模式' : S.modeValue.value === 'whitelist' ? '白名单模式' : S.modeValue.value}` : ''}`
+const isDark = computed(() => S.isDarkResolved.value);
+const subTitle = computed(() => tab.value === 'overview' ? (S.running.value === null ? '正在读取运行状态…' : `${S.running.value ? '运行中' : '已停止'}${S.running.value && S.modeValue.value ? ` · ${S.modeValue.value === 'blacklist' ? '黑名单模式' : S.modeValue.value === 'whitelist' ? '白名单模式' : S.modeValue.value}` : ''}`)
   : curTab.value.id === 'proxies' ? `${S.groups.value.length} 个策略组 · 点击查看实时延迟与切换`
   : curTab.value.id === 'subs' ? '机场套餐用量 · 节点池管理'
   : curTab.value.id === 'apps' ? '按应用包名精细控制代理流量' : '自检 · 日志 · 内核 · 备份与外观');
@@ -57,9 +61,9 @@ function copyDiag(detail: string) { navigator.clipboard?.writeText(detail).then(
       </nav>
       <div class="rail-bottom">
         <div class="rail-mini-card">
-          <div class="rmc-top"><span :class="['status-dot', { on: S.running.value }]" /><span class="rmc-status">{{ S.running.value ? '代理运行中' : '代理已停止' }}</span></div>
+          <div class="rmc-top"><span :class="['status-dot', { on: S.running.value }]" /><span class="rmc-status">{{ S.running.value === null ? '读取状态中…' : S.running.value ? '代理运行中' : '代理已停止' }}</span></div>
           <div class="rmc-sub">{{ S.running.value ? globalNow || '规则模式' : '点击启动恢复接管' }}</div>
-          <button type="button" :class="['rmc-power', { on: S.running.value }]" @click="S.togglePower()"><Icon :name="S.running.value ? 'stop' : 'play'" :size="14" /><span>{{ S.running.value ? '停止代理' : '启动代理' }}</span></button>
+          <button type="button" :class="['rmc-power', { on: S.running.value }]" :disabled="S.running.value === null || S.busyKeys.value.has('power')" @click="S.togglePower()"><Icon :name="S.running.value ? 'power' : 'play'" :size="14" /><span>{{ S.running.value ? '停止代理' : '启动代理' }}</span></button>
         </div>
         <button type="button" class="rail-theme-btn" @click="S.setThemeMode(isDark ? 'light' : 'dark')"><Icon :name="isDark ? 'sun' : 'moon'" :size="18" /><span>{{ isDark ? '切换浅色外观' : '切换深色外观' }}</span></button>
       </div>
@@ -68,19 +72,17 @@ function copyDiag(detail: string) { navigator.clipboard?.writeText(detail).then(
       <div class="tb-inner">
         <div class="tb-left"><div class="tb-title">{{ tab === 'overview' ? 'akashaProxy' : curTab.title }}</div><div class="tb-sub">{{ subTitle }}</div></div>
         <div class="tb-right">
-          <button type="button" class="tb-icon-btn mobile-only" :aria-label="'切换深浅色'" @click="S.setThemeMode(isDark ? 'light' : 'dark')"><Icon :name="isDark ? 'sun' : 'moon'" :size="20" /></button>
+          <button type="button" class="tb-icon-btn mobile-only" :aria-label="isDark ? '切换浅色' : '切换深色'" @click="S.setThemeMode(isDark ? 'light' : 'dark')"><Icon :name="isDark ? 'sun' : 'moon'" :size="20" /></button>
           <button type="button" class="tb-icon-btn" aria-label="网页面板" @click="() => { S.openPanel('zashboard'); S.pushToast('正在打开 zashboard 网页面板'); }"><Icon name="panel" :size="20" /></button>
         </div>
       </div>
     </header>
     <main class="main-area">
-      <div class="content-wrap" :key="tab"><div class="page-enter">
-        <OverviewTab v-if="tab === 'overview'" :go-tab="(t) => switchTab(t)" />
-        <ProxiesTab v-else-if="tab === 'proxies'" />
-        <SubsTab v-else-if="tab === 'subs'" />
-        <AppsTab v-else-if="tab === 'apps'" />
-        <ToolsTab v-else-if="tab === 'tools'" />
-      </div></div>
+      <div class="content-wrap">
+        <KeepAlive>
+          <component :is="activeComponent" :key="tab" class="page-enter" v-bind="tab === 'overview' ? { goTab: (t: TabId) => switchTab(t, t !== 'overview') } : {}" />
+        </KeepAlive>
+      </div>
     </main>
     <div class="dock-wrap">
       <div class="dock">

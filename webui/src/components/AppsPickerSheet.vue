@@ -26,7 +26,7 @@ async function commit() {
   S.pushToast('应用列表已写入', '立即重启生效', () => { window.dispatchEvent(new CustomEvent('aka:restart-core')); });
   emit('close');
 }
-const pal = (pkg: string) => tilePalette(pkg, document.documentElement.dataset.theme === 'dark');
+const pal = (pkg: string) => tilePalette(pkg, S.isDarkResolved.value);
 const scopeOpts = [{ value: 'all', label: '全部' }, { value: 'user', label: '用户' }, { value: 'system', label: '系统' }];
 </script>
 <template>

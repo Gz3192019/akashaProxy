@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onActivated, ref } from 'vue';
 import * as S from '../lib/store';
 import Icon from '../components/Icon.vue';
 import DelayDot from '../components/DelayDot.vue';
@@ -11,7 +11,9 @@ const TYPE_BADGE: Record<string, { text: string; cls: string }> = {
   Fallback: { text: '故障转移', cls: 't-orange' }, LoadBalance: { text: '负载均衡', cls: 't-purple' },
 };
 const kw = ref(''); const filter = ref<'all' | 'auto' | 'hot'>('all');
-onMounted(() => { if (!S.isDemo) void S.refreshProxies(); });
+let lastRefresh = 0;
+onMounted(() => { if (!S.isDemo) { lastRefresh = Date.now(); void S.refreshProxies(); } });
+onActivated(() => { if (!S.isDemo && Date.now() - lastRefresh > 8000) { lastRefresh = Date.now(); void S.refreshProxies(); } });
 const list = computed(() => {
   let l = S.groups.value;
   if (filter.value === 'auto') l = l.filter((g) => g.type === 'URLTest' || g.type === 'Fallback');

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onActivated, ref } from 'vue';
 import * as S from '../lib/store';
 import Icon from '../components/Icon.vue';
 import BottomSheet from '../components/BottomSheet.vue';
@@ -10,6 +10,7 @@ import Seg from '../components/Seg.vue';
 import Spinner from '../components/Spinner.vue';
 import type { AccentKey, ThemeMode } from '../lib/types';
 const mounted = ref(false); onMounted(() => { mounted.value = true; void S.loadLogs(); });
+onActivated(() => { if (mounted.value && !S.isDemo) void S.loadLogs(); });
 const showRaw = ref(false); const logKw = ref(''); const logOnlyErr = ref(false);
 const filteredLogs = computed(() => S.logText.value.split('\n').filter((l) => {
   if (!l.trim()) return false;

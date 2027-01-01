@@ -1,4 +1,5 @@
 import { ref, computed, watch, nextTick } from 'vue';
+import { setThemeMode as miuixSetThemeMode } from 'miuix-vue';
 import type {
   AccentKey, AppItem, BackupFile, ConfirmSpec, CoreMode, DeviceSnapshot, ProxyGroupInfo,
   SheetSpec, SubscriptionInfo, ThemeMode, ToastItem, TrafficSample,
@@ -28,7 +29,7 @@ const demo: DemoEngine | null = isDemo ? new DemoEngine() : null;
 
 export const ready = ref(false);
 export const snap = ref<DeviceSnapshot | null>(null);
-export const running = ref(true);
+export const running = ref<boolean | null>(null);
 export const upSpeed = ref(0);
 export const downSpeed = ref(0);
 export const connCount = ref(0);
@@ -42,6 +43,9 @@ export const pendingReboot = ref(false);
 export const busyKeys = ref<Set<string>>(new Set());
 export const themeMode = ref<ThemeMode>('system');
 export const accent = ref<AccentKey>('blue');
+export const isDarkResolved = ref(false);
+
+const ACCENT_HEX: Record<AccentKey, string> = { blue: '#3482ff', green: '#19b06b', orange: '#f47d2b', purple: '#7a5af8' };
 export const sheet = ref<SheetSpec>(null);
 export const confirmSpec = ref<ConfirmSpec | null>(null);
 export const toasts = ref<ToastItem[]>([]);
@@ -89,16 +93,28 @@ export function closeSheet() { sheet.value = null; }
 export function askConfirm(c: ConfirmSpec) { confirmSpec.value = c; }
 export function closeConfirm() { confirmSpec.value = null; }
 
-function applyThemeAndStatusBar(m: ThemeMode) {
+export function applyThemeAndStatusBar(m: ThemeMode) {
   const dark = m === 'dark' || (m === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  isDarkResolved.value = dark;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
-  if (bg) {
-    let meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
-    if (!meta) { meta = document.createElement('meta'); meta.setAttribute('name', 'theme-color'); document.head.appendChild(meta); }
-    meta.removeAttribute('media');
-    meta.setAttribute('content', bg);
-  }
+  // 同步 miuix-vue 内部主题类（.m-theme-dark），保证 Switch / ProgressIndicator 等组件拿到正确的明暗变量
+  miuixSetThemeMode(m);
+  syncMiuixPrimary();
+  nextTick(() => {
+    const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+    if (bg) {
+      let meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+      if (!meta) { meta = document.createElement('meta'); meta.setAttribute('name', 'theme-color'); document.head.appendChild(meta); }
+      meta.removeAttribute('media');
+      meta.setAttribute('content', bg);
+    }
+  });
+}
+
+function syncMiuixPrimary() {
+  // 内联写 --m-color-primary，覆盖 :root 与 .m-theme-dark 默认值，让 miuix-vue 组件跟随自定义强调色
+  document.documentElement.style.setProperty('--m-color-primary', ACCENT_HEX[accent.value] || ACCENT_HEX.blue);
+  document.documentElement.style.setProperty('--m-color-on-primary', '#ffffff');
 }
 
 export function setThemeMode(m: ThemeMode) {
@@ -111,6 +127,7 @@ export function setAccent(a: AccentKey) {
   accent.value = a;
   try { localStorage.setItem('aka_accent', a); } catch { /* ignore */ }
   document.documentElement.dataset.accent = a;
+  syncMiuixPrimary();
 }
 
 function setupHistoryBack() {
@@ -337,6 +354,7 @@ async function reloadRuntimeConfig(): Promise<boolean> {
 }
 
 export async function togglePower() {
+  if (busyKeys.value.has('power') || running.value === null) return;
   if (isDemo) {
     setBusy('power', true);
     await new Promise((r) => setTimeout(r, 600));

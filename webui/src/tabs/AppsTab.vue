@@ -8,7 +8,7 @@ import Seg from '../components/Seg.vue';
 import type { AppItem } from '../lib/types';
 const cands = ref<AppItem[]>([]);
 const loadingApps = ref(false);
-const isDark = () => document.documentElement.dataset.theme === 'dark';
+const isDark = () => S.isDarkResolved.value;
 const selected = computed(() => S.parsePackagesText(S.packagesText.value));
 const isBlack = computed(() => S.modeValue.value !== 'whitelist');
 onMounted(() => {

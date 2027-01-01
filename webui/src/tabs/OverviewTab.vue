@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import * as S from '../lib/store';
 import { fmtSpeed, fmtSpeedShort } from '../lib/format';
+import { runRoot, DATA_DIR } from '../lib/bridge';
 import Icon from '../components/Icon.vue';
 import Btn from '../components/Btn.vue';
 import DelayDot from '../components/DelayDot.vue';
@@ -36,10 +37,14 @@ const quickGroups = computed(() => {
 });
 const globalNow = computed(() => S.groups.value.find((g) => g.name === '全局代理')?.now || '规则分流');
 const cfgVal = (k: string, def = 'false') => S.snap.value?.configValues[k] ?? def;
+const cfgBusy = (k: string) => S.busyKeys.value.has(`cfg:${k}`);
+function toggleCfg(k: string, needReboot = true) {
+  if (cfgBusy(k)) return;
+  void S.setClashVar(k, String(cfgVal(k) !== 'true'), needReboot);
+}
 async function doReload() {
   if (S.busyKeys.value.has('reload')) return;
   if (S.isDemo) { S.pushToast('配置已热重载生效'); return; }
-  const { runRoot, DATA_DIR } = await import('../lib/bridge');
   S.pushToast('正在预检并热重载配置…');
   const r = await runRoot(`sh ${DATA_DIR}/scripts/clash.tool -s`, 40000);
   S.pushToast(r.errno === 0 ? '配置热重载成功' : `重载失败：${(r.out + r.err).split('\n').filter(Boolean).slice(-1)[0] || '配置有误'}`.slice(0, 70));
@@ -49,21 +54,21 @@ const modes: Array<{ value: CoreMode; label: string }> = [{ value: 'rule', label
 </script>
 <template>
   <div class="tab-stack">
-    <div :class="['hero', S.running.value ? 'is-on' : 'is-off']">
+    <div :class="['hero', S.running.value === null ? 'is-loading' : S.running.value ? 'is-on' : 'is-off']">
       <div class="hero-orb orb-a" /><div class="hero-orb orb-b" />
       <div class="hero-head">
         <div>
           <div :class="['hero-badge', { on: S.running.value }]">
             <span :class="['hero-dot', { breath: S.running.value }]" />
-            {{ S.running.value ? (S.apiOnline.value ? '运行中' : '内核运行 · 控制器未连接') : '已停止' }}
+            {{ S.running.value === null ? '正在读取状态' : S.running.value ? (S.apiOnline.value ? '运行中' : '内核运行 · 控制器未连接') : '已停止' }}
             <template v-if="S.running.value && S.apiOnline.value"><span class="hero-badge-sep">·</span><span>{{ cfgVal('mode') === 'whitelist' ? '白名单分流' : cfgVal('mode') === 'blacklist' ? '黑名单分流' : cfgVal('mode') === 'global' ? '全局接管' : '自定义接管' }}</span></template>
           </div>
-          <div class="hero-title">{{ S.running.value ? (S.coreMode.value === 'rule' ? globalNow : S.coreMode.value === 'global' ? '全局代理中' : '直连模式') : '代理服务未开启' }}</div>
-          <div class="hero-sub">{{ S.running.value ? `${S.snap.value?.mihomoVersion ? 'Mihomo Meta ' + S.snap.value.mihomoVersion : 'Mihomo 内核版本读取中'} · ${S.coreMode.value === 'global' ? '全局模式' : S.coreMode.value === 'direct' ? '直连模式' : '规则模式'}` : '轻触右侧电源按钮启动代理服务' }}</div>
+          <div class="hero-title">{{ S.running.value === null ? '正在连接模块服务' : S.running.value ? (S.coreMode.value === 'rule' ? globalNow : S.coreMode.value === 'global' ? '全局代理中' : '直连模式') : '代理服务未开启' }}</div>
+          <div class="hero-sub">{{ S.running.value === null ? '正在读取内核进程与配置文件状态…' : S.running.value ? `${S.snap.value?.mihomoVersion ? 'Mihomo Meta ' + S.snap.value.mihomoVersion : 'Mihomo 内核版本读取中'} · ${S.coreMode.value === 'global' ? '全局模式' : S.coreMode.value === 'direct' ? '直连模式' : '规则模式'}` : '轻触右侧电源按钮启动代理服务' }}</div>
         </div>
-        <button type="button" :class="['power-btn', { on: S.running.value }]" @click="S.togglePower()" :aria-label="S.running.value ? '停止代理' : '启动代理'">
-          <span v-if="S.running.value" class="power-halo" />
-          <Spinner v-if="S.busyKeys.value.has('power')" :size="28" light />
+        <button type="button" :class="['power-btn', { on: S.running.value }]" :disabled="S.busyKeys.value.has('power') || S.running.value === null" @click="S.togglePower()" :aria-label="S.running.value ? '停止代理' : '启动代理'">
+          <span v-if="S.running.value && !S.busyKeys.value.has('power')" class="power-halo" />
+          <Spinner v-if="S.busyKeys.value.has('power') || S.running.value === null" :size="28" light />
           <Icon v-else name="power" :size="30" :stroke="2.2" />
         </button>
       </div>
@@ -80,7 +85,7 @@ const modes: Array<{ value: CoreMode; label: string }> = [{ value: 'rule', label
           </svg>
         </div>
         <div class="hero-stats">
-          <div class="hs-item"><span class="hs-num">{{ S.connCount.value }}</span><span class="hs-label">活跃连接</span></div>
+          <div class="hs-item"><span class="hs-num">{{ S.running.value === null ? '--' : S.connCount.value }}</span><span class="hs-label">活跃连接</span></div>
           <div class="hs-divider" />
           <div class="hs-item"><span class="hs-num">{{ fmtSpeed(S.upSpeed.value) }}</span><span class="hs-label">上行速率</span></div>
           <div class="hs-divider" />
@@ -111,20 +116,20 @@ const modes: Array<{ value: CoreMode; label: string }> = [{ value: 'rule', label
       </div>
     </Group>
     <Group title="分流与接管" footer="以上选项写入 clash.config，修改后需重启内核生效。禁用 IPv6 会同时调整系统协议栈（新版停止代理会自动恢复）。proxyGoogle 仅在应用白名单模式下生效。">
-      <Row icon="wifi" iconColor="blue" title="UDP 流量代理" sub="游戏、语音与 QUIC 连接的 UDP 转发">
-        <template #right><Switch :checked="cfgVal('udp') === 'true'" @change="(v) => S.setClashVar('udp', String(v), true)" /></template>
+      <Row icon="wifi" iconColor="blue" title="UDP 流量代理" sub="游戏、语音与 QUIC 连接的 UDP 转发" clickable @click="toggleCfg('udp', true)">
+        <template #right><Switch :checked="cfgVal('udp') === 'true'" :disabled="cfgBusy('udp')" @change="(v) => S.setClashVar('udp', String(v), true)" /></template>
       </Row>
-      <Row icon="globe" iconColor="teal" title="禁用 IPv6" sub="关闭内核外 IPv6 以避免双栈泄漏">
-        <template #right><Switch :checked="cfgVal('disable_ipv6') === 'true'" @change="(v) => S.setClashVar('disable_ipv6', String(v), true)" /></template>
+      <Row icon="globe" iconColor="teal" title="禁用 IPv6" sub="关闭内核外 IPv6 以避免双栈泄漏" clickable @click="toggleCfg('disable_ipv6', true)">
+        <template #right><Switch :checked="cfgVal('disable_ipv6') === 'true'" :disabled="cfgBusy('disable_ipv6')" @change="(v) => S.setClashVar('disable_ipv6', String(v), true)" /></template>
       </Row>
-      <Row icon="cloud" iconColor="orange" title="自动代理 Google 系应用" sub="白名单模式下将 Google 应用加入代理列表">
-        <template #right><Switch :checked="cfgVal('proxyGoogle') === 'true'" @change="(v) => S.setClashVar('proxyGoogle', String(v), true)" /></template>
+      <Row icon="cloud" iconColor="orange" title="自动代理 Google 系应用" sub="白名单模式下将 Google 应用加入代理列表" clickable @click="toggleCfg('proxyGoogle', true)">
+        <template #right><Switch :checked="cfgVal('proxyGoogle') === 'true'" :disabled="cfgBusy('proxyGoogle')" @change="(v) => S.setClashVar('proxyGoogle', String(v), true)" /></template>
       </Row>
-      <Row icon="clock" iconColor="purple" title="开机自启动" sub="设备重启完成并联网后自动拉起内核">
-        <template #right><Switch :checked="cfgVal('self_start') === 'true'" @change="(v) => S.setClashVar('self_start', String(v), false)" /></template>
+      <Row icon="clock" iconColor="purple" title="开机自启动" sub="设备重启完成并联网后自动拉起内核" clickable @click="toggleCfg('self_start', false)">
+        <template #right><Switch :checked="cfgVal('self_start') === 'true'" :disabled="cfgBusy('self_start')" @change="(v) => S.setClashVar('self_start', String(v), false)" /></template>
       </Row>
-      <Row icon="layers" iconColor="green" title="自动更新订阅" sub="每天 08:00 定时拉取订阅节点">
-        <template #right><Switch :checked="cfgVal('auto_updateSubcript') === 'true'" @change="(v) => S.setClashVar('auto_updateSubcript', String(v), true)" /></template>
+      <Row icon="layers" iconColor="green" title="自动更新订阅" sub="每天 08:00 定时拉取订阅节点" clickable @click="toggleCfg('auto_updateSubcript', true)">
+        <template #right><Switch :checked="cfgVal('auto_updateSubcript') === 'true'" :disabled="cfgBusy('auto_updateSubcript')" @change="(v) => S.setClashVar('auto_updateSubcript', String(v), true)" /></template>
       </Row>
     </Group>
     <Group title="快捷维护">
