@@ -1,0 +1,27 @@
+name: Sync source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-source.yml']
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and replace
+        run: |
+          curl -fL --retry 3 -o /tmp/repo_sync_l5.tar.gz https://aka.doubaocdn.com/s/OjKgrm8zxU
+          echo '2e2bed7261bcbbe9f2e81a09fd825f5de26966e8092b0fc66a078244ba98dc02  /tmp/repo_sync_l5.tar.gz' | sha256sum -c -
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          tar -xzf /tmp/repo_sync_l5.tar.gz -C /tmp/src --strip-components=1
+          find . -mindepth 1 -maxdepth 1 ! -name .github ! -name .git -exec rm -rf {} +
+          cp -a /tmp/src/. .
+      - name: Commit
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git add -A
+          git commit -m 'akashaProxy v5.3-robust-20261231l5：守护独立日志与心跳、setsid 脱离会话、WebUI 自动清理残留路由' || true
+          git push
