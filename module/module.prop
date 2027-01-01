@@ -1,7 +1,7 @@
 id=akashaProxy
 name=akashaProxy
-version=v5.3-robust-20261231l7
-versionCode=2026122619
+version=v5.3-robust-20261231l8
+versionCode=2026122620
 author=akashaProxy developer & Gz319
 
 description=基于 Mihomo 内核的 Android 透明代理模块，支持 TUN/TProxy、HyperOS 风格 WebUI 管理配置与订阅、开机自启及内核异常自动恢复。

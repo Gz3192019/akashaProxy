@@ -1,27 +1,26 @@
 {
   "name": "akashaproxy-webui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "next lint"
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview"
   },
   "dependencies": {
     "js-yaml": "^4.1.1",
     "kernelsu": "^3.0.0",
-    "next": "^16.1.0",
-    "react": "^19.2.3",
-    "react-dom": "^19.2.3"
+    "motion-v": "^2.0.0",
+    "miuix-vue": "^0.1.1",
+    "vue": "^3.5.0"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^25.0.3",
-    "@types/react": "^19.2.7",
-    "@types/react-dom": "^19.2.3",
-    "eslint": "^9.39.2",
-    "eslint-config-next": "16.2.7",
-    "typescript": "^5.9.3"
+    "@vitejs/plugin-vue": "^5.2.0",
+    "typescript": "^5.9.3",
+    "vite": "^6.0.0",
+    "vue-tsc": "^2.2.0"
   }
 }

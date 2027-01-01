@@ -40,8 +40,8 @@ fi
 
 say "5/7 构建 WebUI"
 if [ -d "$ROOT/webui/node_modules" ]; then
-  ( cd "$ROOT/webui" && ./node_modules/.bin/next build --webpack )
-  rm -rf "$M/webroot" && cp -a "$ROOT/webui/out" "$M/webroot"
+  ( cd "$ROOT/webui" && npm run build )
+  rm -rf "$M/webroot" && cp -a "$ROOT/webui/dist" "$M/webroot"
 else
   echo "    跳过：先 cd webui && npm install"
 fi
