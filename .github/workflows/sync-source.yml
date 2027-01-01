@@ -1,0 +1,27 @@
+name: Sync source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-source.yml']
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and replace
+        run: |
+          curl -fL --retry 3 -o /tmp/repo_sync_l6.tar.gz https://aka.doubaocdn.com/s/PeaW7yVYWf
+          echo 'b27dc6687adf0a71ae11087024f90294010d3d26050dadc44da3097907942583  /tmp/repo_sync_l6.tar.gz' | sha256sum -c -
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          tar -xzf /tmp/repo_sync_l6.tar.gz -C /tmp/src --strip-components=1
+          find . -mindepth 1 -maxdepth 1 ! -name .github ! -name .git -exec rm -rf {} +
+          cp -a /tmp/src/. .
+      - name: Commit
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git add -A
+          git commit -m 'akashaProxy v5.3-robust-20261231l6：新增开机常驻监督进程托管内核，轮询仅前台 3 秒' || true
+          git push
