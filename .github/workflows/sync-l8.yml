@@ -1,0 +1,23 @@
+name: sync-l8-source
+on:
+  push:
+    paths:
+      - .github/workflows/sync-l8.yml
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply source archive
+        run: |
+          curl -fL --retry 3 -o /tmp/repo_sync_l8.tar.gz "https://aka.doubaocdn.com/s/RVaj2b2vzB"
+          rm -rf /tmp/l8src && mkdir -p /tmp/l8src && tar -xzf /tmp/repo_sync_l8.tar.gz -C /tmp/l8src
+          rm -rf webui module docs build.sh README.md
+          cp -a /tmp/l8src/repo_sync/. .
+          git config user.name "Gz3192019"
+          git config user.email "Gz3192019@users.noreply.github.com"
+          git add -A
+          git commit -m "WebUI 迁移至 Vue 3 + miuix-vue，发布 l8" || true
+          git push
