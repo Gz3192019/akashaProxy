@@ -5,7 +5,7 @@ import type {
   AccentKey, AppItem, BackupFile, ConfirmSpec, CoreMode, DeviceSnapshot, ProxyGroupInfo,
   SheetSpec, SubscriptionInfo, ThemeMode, ToastItem, TrafficSample,
 } from './types';
-import { DATA_DIR, isRealKsu, parsePackagesText, readDeviceSnapshot, runRoot, writeFileAtomic, shQuote, loadAppCandidates, isCoreProcessAlive, collectKernelDiagnostics, enableNativeEdgeToEdge } from './bridge';
+import { DATA_DIR, isRealKsu, parsePackagesText, readDeviceSnapshot, runRoot, writeFileAtomic, shQuote, loadAppCandidates, isCoreProcessAlive, cleanupStaleTunRules, collectKernelDiagnostics, enableNativeEdgeToEdge } from './bridge';
 import { MihomoApi } from './mihomoApi';
 import { DemoEngine } from './demo';
 import { addProvider, deleteProvider, getClashConfigVars, listProviders, setClashConfigVar, setProviderUrl } from './yamlEdit';
@@ -206,6 +206,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [usageBusyName, setUsageBusyName] = useState<string | null>(null);
   const toastId = useRef(1);
   const apiRef = useRef<MihomoApi | null>(null);
+  const deadCleanDoneRef = useRef(false);
 
   const setBusy = useCallback((key: string, on: boolean) => {
     setBusyKeys((prev) => {
@@ -403,6 +404,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const v = await apiRef.current.version();
         if (cancelled) return;
         setApiOnline(true); setRunning(true);
+        deadCleanDoneRef.current = false;
         const now = Date.now();
         try {
           const c = await apiRef.current.connections();
@@ -432,7 +434,15 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (!cancelled) {
           setApiOnline(false);
           setRunning(alive);
-          if (!alive) { setUpSpeed(0); setDownSpeed(0); setConnCount(0); }
+          if (!alive) {
+            setUpSpeed(0); setDownSpeed(0); setConnCount(0);
+            // 只在刚发现内核消失时清一次残留 TUN 规则，避免守护也一起被杀后一直断网
+            if (!deadCleanDoneRef.current) {
+              deadCleanDoneRef.current = true;
+              try { await cleanupStaleTunRules(); } catch { /* 忽略 */ }
+              pushToast('检测到内核已退出，已自动清理残留规则恢复直连');
+            }
+          }
         }
       }
       tick++;

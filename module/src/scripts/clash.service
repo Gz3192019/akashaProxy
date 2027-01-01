@@ -30,7 +30,11 @@ start_tun_guard() {
         return 0
     fi
     rm -f "${run_path}/guard.pid"
-    nohup sh "${scripts_dir}/tun.guard" "${run_path}/guard.pid" >/dev/null 2>&1 &
+    if busybox setsid true 2>/dev/null; then
+        nohup busybox setsid sh "${scripts_dir}/tun.guard" "${run_path}/guard.pid" </dev/null >/dev/null 2>&1 &
+    else
+        nohup sh "${scripts_dir}/tun.guard" "${run_path}/guard.pid" </dev/null >/dev/null 2>&1 &
+    fi
     unset ap_gp
 }
 
@@ -239,7 +243,11 @@ start_service() {
             fi
             [ -f "${run_path}/kernel.log" ] && mv -f "${run_path}/kernel.log" "${run_path}/kernel.old.log"
             ulimit -SHn 1000000
-            nohup busybox setuidgid ${kernel_user_group} ${kernel_bin} -d ${data_dir} -f ${temporary_config_file} > ${run_path}/kernel.log 2>&1 &
+            if busybox setsid true 2>/dev/null; then
+                nohup busybox setsid busybox setuidgid ${kernel_user_group} ${kernel_bin} -d ${data_dir} -f ${temporary_config_file} > ${run_path}/kernel.log 2>&1 &
+            else
+                nohup busybox setuidgid ${kernel_user_group} ${kernel_bin} -d ${data_dir} -f ${temporary_config_file} > ${run_path}/kernel.log 2>&1 &
+            fi
 
             log "info: 代理模式:${mode}"
 

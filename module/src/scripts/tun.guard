@@ -1,12 +1,9 @@
 #!/system/bin/sh
-# akashaProxy TUN 守护进程
-# 随 clash.service 启动（仅 TUN + auto-route 模式）。职责：
+# akashaProxy TUN 守护进程（l5：独立 guard.log + 心跳 + 强制清理记录）
+# 职责：
 #   1. 每 2 秒检查 mihomo 是否存活；
-#   2. 若 mihomo 异常消失（非 stop_service 主动停止）：
-#        - 保存现场 run/kernel.crash.last.log
-#        - 清理残留的 9000~9010 ip rule，立刻恢复直连网络（避免“大部分应用断网”）
-#        - 自动尝试重启一次内核，成功则继续守护；失败则退出并提示
-#   3. 正常停止时由 stop_service 先杀守护并删 guard.pid，不会误触发。
+#   2. 异常消失时保存 run/kernel.crash.last.log、清理残留 9000~9010 ip rule、记录 guard.log、自动重启一次；
+#   3. 心跳写入 run/guard.heartbeat，guard.log 记录启动/退出/异常，方便事后确认守护是否被杀。
 
 data_dir="/data/adb/akashaProxy"
 . "${data_dir}/clash.config"
@@ -14,8 +11,31 @@ data_dir="/data/adb/akashaProxy"
 
 PIDFILE="$1"
 [ -z "${PIDFILE}" ] && PIDFILE="${run_path}/guard.pid"
+GLOG="${run_path}/guard.log"
+HBFILE="${run_path}/guard.heartbeat"
+
+glog() {
+    _gts="$(TZ=Asia/Shanghai date '+%m-%d %H:%M:%S')"
+    echo "[${_gts}] pid=$$ $*" >> "${GLOG}" 2>/dev/null
+    if [ -f "${GLOG}" ] && [ "$(wc -c < "${GLOG}" 2>/dev/null || echo 0)" -gt 131072 ]; then
+        tail -c 65536 "${GLOG}" > "${GLOG}.tmp" 2>/dev/null && mv -f "${GLOG}.tmp" "${GLOG}"
+    fi
+}
+
+heartbeat() {
+    echo "$(TZ=Asia/Shanghai date '+%m-%d %H:%M:%S') pid=$$ kernel=$(busybox pidof "${bin_name}" 2>/dev/null | awk '{print $1}')" > "${HBFILE}" 2>/dev/null
+}
+
+on_term() {
+    glog "收到停止信号，守护退出"
+    rm -f "${PIDFILE}" "${HBFILE}"
+    exit 0
+}
+trap on_term TERM INT
+
 echo "$$" > "${PIDFILE}"
-trap 'rm -f "${PIDFILE}"; exit 0' TERM INT
+glog "守护启动：kernel=${bin_name} guard_pid=$$"
+heartbeat
 
 while [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ]; do
     # 等内核出现（刚启动或自动重启后，最多 15 秒）
@@ -27,15 +47,21 @@ while [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ]; do
         ap_w=$((ap_w + 1))
     done
     if ! busybox pidof "${bin_name}" >/dev/null 2>&1; then
-        # 15 秒内内核都没起来：视为启动失败，守护退出（清理交给调用方）
+        glog "守护退出：15 秒内未检测到 ${bin_name} 进程"
         [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
-        rm -f "${PIDFILE}"
+        rm -f "${PIDFILE}" "${HBFILE}"
         exit 0
     fi
 
-    # 内核存活期间巡检
+    # 内核存活期间巡检（每 2 秒；每 5 轮刷新心跳并写一行运行记录）
+    ap_hb=0
     while busybox pidof "${bin_name}" >/dev/null 2>&1; do
         [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
+        heartbeat
+        ap_hb=$((ap_hb + 1))
+        if [ $((ap_hb % 15)) -eq 0 ]; then
+            glog "心跳正常：${bin_name} 存活"
+        fi
         sleep 2
     done
 
@@ -44,24 +70,31 @@ while [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ]; do
 
     # 到这里说明是异常退出
     ap_ts="$(TZ=Asia/Shanghai date '+%m-%d %H:%M:%S')"
+    glog "检测到 ${bin_name} 异常消失（${ap_ts}）"
     if [ -f "${run_path}/kernel.log" ]; then
         cp -f "${run_path}/kernel.log" "${run_path}/kernel.crash.last.log" 2>/dev/null
+        glog "已保存内核末尾日志到 kernel.crash.last.log"
     fi
     log "warn: 检测到 ${bin_name} 异常退出（${ap_ts}），已保存崩溃日志 run/kernel.crash.last.log"
     cleanup_stale_tun_rules
+    glog "残留 TUN 规则清理完成"
 
     # 尝试自动重启一次（AKA_NO_GUARD=1 防止 start_service 再起一个守护）
     sleep 2
     [ -f "${PIDFILE}" ] && [ "$(cat "${PIDFILE}" 2>/dev/null)" = "$$" ] || exit 0
+    glog "尝试自动重启 ${bin_name}..."
     log "info: 正在尝试自动重启 ${bin_name}..."
     if AKA_NO_GUARD=1 sh "${scripts_dir}/clash.service" -s >/dev/null 2>&1; then
+        glog "自动重启成功"
         log "info: 自动重启成功，守护继续巡检"
         continue
     fi
     cleanup_stale_tun_rules
+    glog "自动重启失败，已清理残留规则，守护退出"
     log "err: 自动重启失败，已清理残留规则并恢复直连；请在 WebUI 手动开启代理"
-    rm -f "${PIDFILE}"
+    rm -f "${PIDFILE}" "${HBFILE}"
     exit 0
 done
-rm -f "${PIDFILE}" 2>/dev/null
+glog "守护退出：pid 文件失效"
+rm -f "${PIDFILE}" "${HBFILE}" 2>/dev/null
 exit 0

@@ -344,6 +344,23 @@ ${opts.body !== undefined ? `printf '%s' '${b64}' | base64 -d | ` : ''}$C -sS --
   throw new Error((r.err || out || '控制器请求无响应').trim().slice(0, 200));
 }
 
+/** 内核已退出但 TUN ip rule 可能残留：清掉 9000~9010 规则，立刻恢复直连 */
+export async function cleanupStaleTunRules(): Promise<void> {
+  if (!isRealKsu()) return;
+  const script = `
+for fam in "" "-6"; do
+  i=0
+  while [ "$i" -lt 200 ]; do
+    pri=$(ip $fam rule show 2>/dev/null | grep -E '^(900[0-9]|9010):' | head -n 1 | cut -d: -f1)
+    [ -z "$pri" ] && break
+    ip $fam rule del priority "$pri" 2>/dev/null || break
+    i=$((i + 1))
+  done
+done
+`;
+  await runRoot(script, 8000);
+}
+
 export async function isCoreProcessAlive(): Promise<boolean> {
   if (!isRealKsu()) return false;
   const r = await runRoot(`PID=$(busybox pidof mihomo 2>/dev/null || pidof mihomo 2>/dev/null); echo "\${PID:-}"`, 8000);
